@@ -9,6 +9,8 @@
 
 // standard includes
 #include <cmath>
+#include <memory>
+#include <mutex>
 #include <thread>
 
 // lib includes
@@ -222,6 +224,7 @@ namespace platf {
      * @return 0 on success.
      */
     int alloc_gamepad_internal(const gamepad_id_t &id, feedback_queue_t &feedback_queue, VIGEM_TARGET_TYPE gp_type) {
+      std::lock_guard lg(lifetime->mutex);
       auto &gamepad = gamepads[id.globalIndex];
       assert(!gamepad.gp);
 
@@ -289,6 +292,7 @@ namespace platf {
      * @param nr The gamepad.
      */
     void free_target(int nr) {
+      std::lock_guard lg(lifetime->mutex);
       auto &gamepad = gamepads[nr];
 
       if (gamepad.repeat_task) {
@@ -387,6 +391,16 @@ namespace platf {
      * @brief vigem_t destructor.
      */
     ~vigem_t() {
+      std::lock_guard lg(lifetime->mutex);
+      lifetime->alive = false;
+
+      for (auto &gamepad : gamepads) {
+        if (gamepad.repeat_task) {
+          task_pool.cancel(gamepad.repeat_task);
+          gamepad.repeat_task = nullptr;
+        }
+      }
+
       if (client) {
         for (auto &gamepad : gamepads) {
           if (gamepad.gp && vigem_target_is_attached(gamepad.gp.get())) {
@@ -400,6 +414,13 @@ namespace platf {
         vigem_disconnect(client.get());
       }
     }
+
+    struct lifetime_t {
+      std::mutex mutex;
+      bool alive = true;
+    };
+
+    std::shared_ptr<lifetime_t> lifetime = std::make_shared<lifetime_t>();
 
     std::vector<gamepad_context_t> gamepads;
 
@@ -418,7 +439,15 @@ namespace platf {
       << "largeMotor: "sv << (int) largeMotor << std::endl
       << "smallMotor: "sv << (int) smallMotor;
 
-    task_pool.push(&vigem_t::rumble, (vigem_t *) userdata, target, largeMotor, smallMotor);
+    auto vigem = (vigem_t *) userdata;
+    auto lifetime = vigem->lifetime;
+    task_pool.push([vigem, lifetime, target, largeMotor, smallMotor]() {
+      std::lock_guard lg(lifetime->mutex);
+      if (!lifetime->alive) {
+        return;
+      }
+      vigem->rumble(target, largeMotor, smallMotor);
+    });
   }
 
   void CALLBACK ds4_notify(
@@ -436,8 +465,22 @@ namespace platf {
       << util::hex(led_color.Green).to_string_view() << ' '
       << util::hex(led_color.Blue).to_string_view() << std::endl;
 
-    task_pool.push(&vigem_t::rumble, (vigem_t *) userdata, target, largeMotor, smallMotor);
-    task_pool.push(&vigem_t::set_rgb_led, (vigem_t *) userdata, target, led_color.Red, led_color.Green, led_color.Blue);
+    auto vigem = (vigem_t *) userdata;
+    auto lifetime = vigem->lifetime;
+    task_pool.push([vigem, lifetime, target, largeMotor, smallMotor]() {
+      std::lock_guard lg(lifetime->mutex);
+      if (!lifetime->alive) {
+        return;
+      }
+      vigem->rumble(target, largeMotor, smallMotor);
+    });
+    task_pool.push([vigem, lifetime, target, r = led_color.Red, g = led_color.Green, b = led_color.Blue]() {
+      std::lock_guard lg(lifetime->mutex);
+      if (!lifetime->alive) {
+        return;
+      }
+      vigem->set_rgb_led(target, r, g, b);
+    });
   }
 
   struct input_raw_t {
@@ -1476,7 +1519,14 @@ namespace platf {
 
       // Repeat at least every 100ms to keep the 16-bit timestamp field from overflowing
       gamepad.last_report_ts = now;
-      gamepad.repeat_task = task_pool.pushDelayed(ds4_update_ts_and_send, 100ms, vigem, nr).task_id;
+      auto lifetime = vigem->lifetime;
+      gamepad.repeat_task = task_pool.pushDelayed([vigem, lifetime, nr]() {
+        std::lock_guard lg(lifetime->mutex);
+        if (!lifetime->alive) {
+          return;
+        }
+        ds4_update_ts_and_send(vigem, nr);
+      }, 100ms).task_id;
     }
   }
 
@@ -1494,6 +1544,7 @@ namespace platf {
       return;
     }
 
+    std::lock_guard lg(vigem->lifetime->mutex);
     auto &gamepad = vigem->gamepads[nr];
     if (!gamepad.gp) {
       return;
@@ -1526,6 +1577,7 @@ namespace platf {
       return;
     }
 
+    std::lock_guard lg(vigem->lifetime->mutex);
     auto &gamepad = vigem->gamepads[touch.id.globalIndex];
     if (!gamepad.gp) {
       return;
@@ -1632,6 +1684,7 @@ namespace platf {
       return;
     }
 
+    std::lock_guard lg(vigem->lifetime->mutex);
     auto &gamepad = vigem->gamepads[motion.id.globalIndex];
     if (!gamepad.gp) {
       return;
@@ -1659,6 +1712,7 @@ namespace platf {
       return;
     }
 
+    std::lock_guard lg(vigem->lifetime->mutex);
     auto &gamepad = vigem->gamepads[battery.id.globalIndex];
     if (!gamepad.gp) {
       return;
