@@ -79,15 +79,19 @@
 - (int)setupMicrophone:(AVCaptureDevice *)device sampleRate:(UInt32)sampleRate frameSize:(UInt32)frameSize channels:(UInt8)channels {
   self.audioCaptureSession = [[AVCaptureSession alloc] init];
 
-  NSError *error;
+  NSError *error = nil;
   AVCaptureDeviceInput *audioInput = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
   if (audioInput == nil) {
+    [self.audioCaptureSession release];
+    self.audioCaptureSession = nil;
     return -1;
   }
 
   if ([self.audioCaptureSession canAddInput:audioInput]) {
     [self.audioCaptureSession addInput:audioInput];
   } else {
+    [self.audioCaptureSession release];
+    self.audioCaptureSession = nil;
     return -1;
   }
 
@@ -111,7 +115,10 @@
   if ([self.audioCaptureSession canAddOutput:audioOutput]) {
     [self.audioCaptureSession addOutput:audioOutput];
   } else {
+    [audioOutput setSampleBufferDelegate:nil queue:NULL];
     [audioOutput release];
+    [self.audioCaptureSession release];
+    self.audioCaptureSession = nil;
     return -1;
   }
 
