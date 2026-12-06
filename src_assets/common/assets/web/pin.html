@@ -691,7 +691,12 @@
           this.cancelEdit(currentEditingClient);
         }
         fetch("./api/clients/list", { credentials: 'include' })
-          .then((response) => response.json())
+          .then((response) => {
+            if (!response.ok) {
+              throw new Error(`HTTP ${response.status}`);
+            }
+            return response.json();
+          })
           .then((response) => {
             if (response.status && response.named_certs && response.named_certs.length) {
               this.platform = response.platform
@@ -728,8 +733,7 @@
             }
           })
           .catch(e => {
-            console.error(e)
-            location.reload();
+            console.error("Failed to refresh clients:", e);
           });
       },
     }
