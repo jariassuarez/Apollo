@@ -268,6 +268,7 @@ namespace platf {
       auto status = vigem_target_add(client.get(), gamepad.gp.get());
       if (!VIGEM_SUCCESS(status)) {
         BOOST_LOG(error) << "Couldn't add Gamepad to ViGEm connection ["sv << util::hex(status).to_string_view() << ']';
+        gamepad.gp.reset();
 
         return -1;
       }
@@ -317,7 +318,7 @@ namespace platf {
           break;
         }
       }
-      if (disconnect) {
+      if (disconnect && client) {
         BOOST_LOG(debug) << "Disconnecting from ViGEmBus driver"sv;
         vigem_disconnect(client.get());
         client.reset();
