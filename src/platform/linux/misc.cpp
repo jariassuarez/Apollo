@@ -11,6 +11,8 @@
 // standard includes
 #include <fstream>
 #include <iostream>
+#include <mutex>
+#include <unordered_map>
 
 // platform includes
 #include <arpa/inet.h>
@@ -579,7 +581,7 @@ std::string get_local_ip_for_gateway() {
 
             if (poll(&pfd, 1, -1) != 1) {
               BOOST_LOG(warning) << "poll() failed: "sv << errno;
-              break;
+              return false;
             }
 
             // Try to send again
@@ -641,7 +643,7 @@ std::string get_local_ip_for_gateway() {
 
             if (poll(&pfd, 1, -1) != 1) {
               BOOST_LOG(warning) << "poll() failed: "sv << errno;
-              break;
+              return false;
             }
 
             // Try to send again
@@ -760,20 +762,32 @@ std::string get_local_ip_for_gateway() {
   }
 
   // We can't track QoS state separately for each destination on this OS,
-  // so we keep a ref count to only disable QoS options when all clients
-  // are disconnected.
-  static std::atomic<int> qos_ref_count = 0;
+  // so we keep a ref count per socket FD to only disable QoS options when
+  // all clients sharing that socket are disconnected.
+  static std::mutex qos_ref_mutex;
+  static std::unordered_map<int, int> qos_ref_counts;
 
   class qos_t: public deinit_t {
   public:
     qos_t(int sockfd, std::vector<std::tuple<int, int, int>> options):
         sockfd(sockfd),
-        options(options) {
-      qos_ref_count++;
+        options(std::move(options)) {
+      std::lock_guard lg {qos_ref_mutex};
+      qos_ref_counts[sockfd]++;
     }
 
     virtual ~qos_t() {
-      if (--qos_ref_count == 0) {
+      bool should_reset = false;
+      {
+        std::lock_guard lg {qos_ref_mutex};
+        auto it = qos_ref_counts.find(sockfd);
+        if (it != qos_ref_counts.end() && --it->second == 0) {
+          qos_ref_counts.erase(it);
+          should_reset = true;
+        }
+      }
+
+      if (should_reset) {
         for (const auto &tuple : options) {
           auto reset_val = std::get<2>(tuple);
           if (setsockopt(sockfd, std::get<0>(tuple), std::get<1>(tuple), &reset_val, sizeof(reset_val)) < 0) {
