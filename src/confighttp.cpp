@@ -521,6 +521,9 @@ namespace confighttp {
    */
   bool isChildPath(fs::path const &base, fs::path const &query) {
     auto relPath = fs::relative(base, query);
+    if (relPath.empty()) {
+      return false;
+    }
     return *(relPath.begin()) != fs::path("..");
   }
 
@@ -530,6 +533,10 @@ namespace confighttp {
    * @param request The HTTP request object.
    */
   void getNodeModules(resp_https_t response, req_https_t request) {
+    if (!checkIPOrigin(response, request)) {
+      return;
+    }
+
     print_req(request);
 
     fs::path webDirPath(WEB_DIR);
@@ -545,15 +552,20 @@ namespace confighttp {
       return;
     }
 
-    if (!fs::exists(filePath)) {
+    if (!fs::exists(filePath) || !fs::is_regular_file(filePath)) {
       not_found(response, request);
       return;
     }
 
     auto relPath = fs::relative(filePath, webDirPath);
+    auto ext = relPath.extension().string();
+    if (ext.empty()) {
+      bad_request(response, request);
+      return;
+    }
     // get the mime type from the file extension mime_types map
     // remove the leading period from the extension
-    auto mimeType = mime_types.find(relPath.extension().string().substr(1));
+    auto mimeType = mime_types.find(ext.substr(1));
     if (mimeType == mime_types.end()) {
       bad_request(response, request);
       return;
