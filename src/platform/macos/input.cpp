@@ -556,8 +556,13 @@ const KeyCodeMap kKeyCodesMap[] = {
 
     // Input coordinates are based on the virtual resolution not the physical, so we need the scaling factor
     const CGDisplayModeRef mode = CGDisplayCopyDisplayMode(macos_input->display);
-    macos_input->displayScaling = ((CGFloat) CGDisplayPixelsWide(macos_input->display)) / ((CGFloat) CGDisplayModeGetPixelWidth(mode));
-    CFRelease(mode);
+    if (mode != nullptr) {
+      const auto pixel_width = CGDisplayModeGetPixelWidth(mode);
+      macos_input->displayScaling = pixel_width > 0 ? ((CGFloat) CGDisplayPixelsWide(macos_input->display)) / ((CGFloat) pixel_width) : 1.0;
+      CFRelease(mode);
+    } else {
+      macos_input->displayScaling = 1.0;
+    }
 
     macos_input->source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
 
@@ -577,9 +582,15 @@ const KeyCodeMap kKeyCodesMap[] = {
   void freeInput(void *p) {
     const auto *input = static_cast<macos_input_t *>(p);
 
-    CFRelease(input->source);
-    CFRelease(input->kb_event);
-    CFRelease(input->mouse_event);
+    if (input->source != nullptr) {
+      CFRelease(input->source);
+    }
+    if (input->kb_event != nullptr) {
+      CFRelease(input->kb_event);
+    }
+    if (input->mouse_event != nullptr) {
+      CFRelease(input->mouse_event);
+    }
 
     delete input;
   }
