@@ -137,7 +137,7 @@
               <button class="btn btn-warning" :disabled="actionDisabled" @click="closeApp()" v-if="currentApp === app.uuid">
                 <i class="fas fa-stop"></i>
               </button>
-              <a class="btn btn-success" :disabled="actionDisabled" @click.prevent="launchApp(event, app)" :href="'art://launch?host_uuid=' + hostUUID + '&host_name=' + hostName + '&app_uuid=' + app.uuid + '&app_name=' + app.name" v-else>
+              <a class="btn btn-success" :disabled="actionDisabled" @click.prevent="launchApp($event, app)" :href="getLaunchUrl(app)" v-else>
                 <i class="fas fa-play"></i>
               </a>
             </td>
@@ -698,12 +698,18 @@
         this.editForm = Object.assign({}, newApp);
         this.showEditForm = true;
       },
+      getLaunchUrl(app) {
+        return 'art://launch?host_uuid=' + encodeURIComponent(this.hostUUID || '')
+          + '&host_name=' + encodeURIComponent(this.hostName || '')
+          + '&app_uuid=' + encodeURIComponent(app.uuid || '')
+          + '&app_name=' + encodeURIComponent(app.name || '');
+      },
       launchApp(event, app) {
         const isLocalHost = ['localhost', '127.0.0.1', '[::1]'].indexOf(location.hostname) >= 0
 
         if (!isLocalHost && confirm(this.$t('apps.launch_local_client'))) {
           const link = document.createElement('a');
-          link.href = event.target.href;
+          link.href = event.currentTarget ? event.currentTarget.href : this.getLaunchUrl(app);
           link.click();
           return;
         }
