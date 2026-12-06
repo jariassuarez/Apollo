@@ -901,22 +901,22 @@ namespace proc {
   std::string_view::iterator find_match(std::string_view::iterator begin, std::string_view::iterator end) {
     int stack = 0;
 
-    --begin;
-    do {
-      ++begin;
+    while (begin != end) {
       switch (*begin) {
         case '(':
           ++stack;
           break;
         case ')':
           --stack;
+          break;
       }
-    } while (begin != end && stack != 0);
-
-    if (begin == end) {
-      throw std::out_of_range("Missing closing bracket \')\'");
+      if (stack == 0) {
+        return begin;
+      }
+      ++begin;
     }
-    return begin;
+
+    throw std::out_of_range("Missing closing bracket \')\'");
   }
 
   std::string parse_env_val(boost::process::v1::native_environment &env, const std::string_view &val_raw) {
