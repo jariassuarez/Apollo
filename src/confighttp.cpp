@@ -1132,8 +1132,12 @@ namespace confighttp {
         }
       } else {
         auto data = SimpleWeb::Crypto::Base64::decode(input_tree.value("data", ""));
-        std::ofstream imgfile(path);
-        imgfile.write(data.data(), static_cast<int>(data.size()));
+        std::ofstream imgfile(path, std::ios::binary);
+        imgfile.write(data.data(), static_cast<std::streamsize>(data.size()));
+        if (!imgfile.good()) {
+          bad_request(response, request, "Failed to write cover");
+          return;
+        }
       }
       output_tree["status"] = true;
       output_tree["path"] = path;
