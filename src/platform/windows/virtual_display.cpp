@@ -149,7 +149,7 @@ LONG changeDisplaySettings2(const wchar_t* deviceName, int width, int height, in
 		sDisplayOutput += printAllDisplays(displayArray);
 
 		int iIndex;
-		int xdifference, ydifference = 0;
+		int xdifference = 0, ydifference = 0;
 		for (iIndex = 0; iIndex < displayArray.size(); iIndex += 1)
 		{
 
