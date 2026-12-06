@@ -156,7 +156,7 @@ namespace cuda {
     void apply_colorspace() override {
       sws.apply_colorspace(colorspace);
 
-      auto tex = tex_t::make(height, width * 4);
+      auto tex = tex_t::make(height, width);
       if (!tex) {
         return;
       }
@@ -207,7 +207,7 @@ namespace cuda {
         return -1;
       }
 
-      auto tex_opt = tex_t::make(height, width * 4);
+      auto tex_opt = tex_t::make(height, width);
       if (!tex_opt) {
         return -1;
       }
@@ -954,7 +954,7 @@ namespace cuda {
         img->pixel_pitch = 4;
         img->row_pitch = img->width * img->pixel_pitch;
 
-        auto tex_opt = tex_t::make(height, width * img->pixel_pitch);
+        auto tex_opt = tex_t::make(height, width);
         if (!tex_opt) {
           return nullptr;
         }
