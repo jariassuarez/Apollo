@@ -599,21 +599,22 @@ namespace platf::dxgi {
     {
       const DWORD flags = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
       TOKEN_PRIVILEGES tp;
-      HANDLE token;
+      HANDLE token = nullptr;
       LUID val;
 
-      if (OpenProcessToken(GetCurrentProcess(), flags, &token) &&
-          !!LookupPrivilegeValue(nullptr, SE_INC_BASE_PRIORITY_NAME, &val)) {
-        tp.PrivilegeCount = 1;
-        tp.Privileges[0].Luid = val;
-        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+      if (OpenProcessToken(GetCurrentProcess(), flags, &token)) {
+        if (!!LookupPrivilegeValue(nullptr, SE_INC_BASE_PRIORITY_NAME, &val)) {
+          tp.PrivilegeCount = 1;
+          tp.Privileges[0].Luid = val;
+          tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
 
-        if (!AdjustTokenPrivileges(token, false, &tp, sizeof(tp), nullptr, nullptr)) {
-          BOOST_LOG(warning) << "Could not set privilege to increase GPU priority";
+          if (!AdjustTokenPrivileges(token, false, &tp, sizeof(tp), nullptr, nullptr)) {
+            BOOST_LOG(warning) << "Could not set privilege to increase GPU priority";
+          }
         }
-      }
 
-      CloseHandle(token);
+        CloseHandle(token);
+      }
 
       HMODULE gdi32 = GetModuleHandleA("GDI32");
       if (gdi32) {
