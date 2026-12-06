@@ -7,6 +7,7 @@
 
 // platform includes
 #include <dns_sd.h>
+#include <poll.h>
 
 // local includes
 #include "src/logging.h"
@@ -35,7 +36,7 @@ namespace platf::publish {
     public:
       /** @brief Construct deinit_t object.
        *
-       * Create a thread that will use `select(2)` to wait for a response from the mDNS service.
+       * Create a thread that will use `poll(2)` to wait for a response from the mDNS service.
        * The thread will give up if an error is received or if `_stopRequested` becomes true.
        *
        * @param serviceRef An initialized reference to the mDNS service.
@@ -44,12 +45,17 @@ namespace platf::publish {
           unique_ptr(serviceRef) {
         _thread = std::thread {[serviceRef, &_stopRequested = std::as_const(_stopRequested)]() {
           const auto socket = DNSServiceRefSockFD(serviceRef);
+          if (socket < 0) {
+            BOOST_LOG(error) << "Failed to obtain socket FD from DNS service."sv;
+            return;
+          }
           while (!_stopRequested) {
-            auto fdset = fd_set {};
-            FD_ZERO(&fdset);
-            FD_SET(socket, &fdset);
-            auto timeout = timeval {.tv_sec = 3, .tv_usec = 0};  // 3 second timeout
-            const auto ready = select(socket + 1, &fdset, nullptr, nullptr, &timeout);
+            struct pollfd pfd {
+              .fd = socket,
+              .events = POLLIN,
+              .revents = 0,
+            };
+            const auto ready = poll(&pfd, 1, 3000);  // 3 second timeout
             if (ready == -1) {
               BOOST_LOG(error) << "Failed to obtain response from DNS service."sv;
               break;
