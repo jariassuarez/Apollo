@@ -695,7 +695,7 @@
         });
       },
       newApp() {
-        this.editForm = Object.assign({}, newApp);
+        this.editForm = JSON.parse(JSON.stringify(newApp));
         this.showEditForm = true;
       },
       getLaunchUrl(app) {
@@ -759,7 +759,7 @@
         }
       },
       editApp(app) {
-        this.editForm = Object.assign({}, newApp, JSON.parse(JSON.stringify(app)));
+        this.editForm = Object.assign(JSON.parse(JSON.stringify(newApp)), JSON.parse(JSON.stringify(app)));
         this.showEditForm = true;
       },
       exportLauncherFile(app) {
