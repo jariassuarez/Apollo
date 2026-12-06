@@ -282,7 +282,7 @@ VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
       continue;
     }
 
-    bool still_running;
+    bool still_running = false;
     do {
       // Wait for the stop event to be set, Sunshine.exe to terminate, or the console session to change
       const HANDLE wait_objects[] = {stop_event, process_info.hProcess, session_change_event};
@@ -317,6 +317,10 @@ VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
             still_running = false;
             break;
           }
+
+        default:
+          still_running = false;
+          break;
       }
     } while (still_running);
 
