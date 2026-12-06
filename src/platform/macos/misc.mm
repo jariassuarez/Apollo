@@ -11,6 +11,8 @@
 // standard includes
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <mutex>
+#include <unordered_map>
 
 // platform includes
 #include <arpa/inet.h>
@@ -410,20 +412,32 @@ namespace platf {
   }
 
   // We can't track QoS state separately for each destination on this OS,
-  // so we keep a ref count to only disable QoS options when all clients
-  // are disconnected.
-  static std::atomic<int> qos_ref_count = 0;
+  // so we keep a ref count per socket to only disable QoS options when
+  // all clients on that socket are disconnected.
+  static std::mutex qos_ref_mutex;
+  static std::unordered_map<int, int> qos_ref_counts;
 
   class qos_t: public deinit_t {
   public:
     qos_t(int sockfd, std::vector<std::tuple<int, int, int>> options):
         sockfd(sockfd),
-        options(options) {
-      qos_ref_count++;
+        options(std::move(options)) {
+      std::lock_guard lg(qos_ref_mutex);
+      qos_ref_counts[sockfd]++;
     }
 
     virtual ~qos_t() {
-      if (--qos_ref_count == 0) {
+      bool should_reset = false;
+      {
+        std::lock_guard lg(qos_ref_mutex);
+        auto it = qos_ref_counts.find(sockfd);
+        if (it != qos_ref_counts.end() && --it->second == 0) {
+          qos_ref_counts.erase(it);
+          should_reset = true;
+        }
+      }
+
+      if (should_reset) {
         for (const auto &tuple : options) {
           auto reset_val = std::get<2>(tuple);
           if (setsockopt(sockfd, std::get<0>(tuple), std::get<1>(tuple), &reset_val, sizeof(reset_val)) < 0) {
@@ -476,12 +490,15 @@ namespace platf {
     if (dscp_tagging) {
       int level;
       int option;
+      int reset_val;
       if (address.is_v6()) {
         level = IPPROTO_IPV6;
         option = IPV6_TCLASS;
+        reset_val = -1;
       } else {
         level = IPPROTO_IP;
         option = IP_TOS;
+        reset_val = 0;
       }
 
       // The specific DSCP values here are chosen to be consistent with Windows,
@@ -504,8 +521,8 @@ namespace platf {
         dscp <<= 2;
 
         if (setsockopt(sockfd, level, option, &dscp, sizeof(dscp)) == 0) {
-          // Reset TOS to -1 when QoS is disabled
-          reset_options.emplace_back(std::make_tuple(level, option, -1));
+          // Reset TOS to 0 (IPv4) or TCLASS to -1 (IPv6) when QoS is disabled
+          reset_options.emplace_back(std::make_tuple(level, option, reset_val));
         } else {
           BOOST_LOG(error) << "Failed to set TOS/TCLASS: "sv << errno;
         }
