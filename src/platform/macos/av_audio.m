@@ -67,7 +67,9 @@
     self.audioCaptureSession = nil;
   }
   // make sure nothing gets stuck on this signal
+  [self.samplesArrivedSignal lock];
   [self.samplesArrivedSignal signal];
+  [self.samplesArrivedSignal unlock];
   [self.samplesArrivedSignal release];
   self.samplesArrivedSignal = nil;
   TPCircularBufferCleanup(&audioSampleBuffer);
@@ -145,8 +147,10 @@
     if (status == noErr && audioBufferList.mNumberBuffers >= 1) {
       AudioBuffer audioBuffer = audioBufferList.mBuffers[0];
 
+      [self.samplesArrivedSignal lock];
       TPCircularBufferProduceBytes(&self->audioSampleBuffer, audioBuffer.mData, audioBuffer.mDataByteSize);
       [self.samplesArrivedSignal signal];
+      [self.samplesArrivedSignal unlock];
     }
 
     if (blockBuffer) {

@@ -22,12 +22,14 @@ namespace platf {
       auto sample_size = sample_in.size();
 
       uint32_t length = 0;
+      [av_audio_capture.samplesArrivedSignal lock];
       void *byteSampleBuffer = TPCircularBufferTail(&av_audio_capture->audioSampleBuffer, &length);
 
       while (length < sample_size * sizeof(float)) {
         [av_audio_capture.samplesArrivedSignal wait];
         byteSampleBuffer = TPCircularBufferTail(&av_audio_capture->audioSampleBuffer, &length);
       }
+      [av_audio_capture.samplesArrivedSignal unlock];
 
       const float *sampleBuffer = (float *) byteSampleBuffer;
       std::vector<float> vectorBuffer(sampleBuffer, sampleBuffer + sample_size);
