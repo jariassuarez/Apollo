@@ -218,19 +218,19 @@ int main(int argc, char *argv[]) {
   SetProcessShutdownParameters(0x100, SHUTDOWN_NORETRY);
 
   // We must create a hidden window to receive shutdown notifications since we load gdi32.dll
-  std::promise<HWND> session_monitor_hwnd_promise;
-  auto session_monitor_hwnd_future = session_monitor_hwnd_promise.get_future();
-  std::promise<void> session_monitor_join_thread_promise;
-  auto session_monitor_join_thread_future = session_monitor_join_thread_promise.get_future();
+  auto session_monitor_hwnd_promise = std::make_shared<std::promise<HWND>>();
+  auto session_monitor_hwnd_future = session_monitor_hwnd_promise->get_future();
+  auto session_monitor_join_thread_promise = std::make_shared<std::promise<void>>();
+  auto session_monitor_join_thread_future = session_monitor_join_thread_promise->get_future();
 
-  std::thread session_monitor_thread([&]() {
-    session_monitor_join_thread_promise.set_value_at_thread_exit();
+  std::thread session_monitor_thread([session_monitor_hwnd_promise, session_monitor_join_thread_promise]() {
+    session_monitor_join_thread_promise->set_value_at_thread_exit();
 
     WNDCLASSA wnd_class {};
     wnd_class.lpszClassName = "SunshineSessionMonitorClass";
     wnd_class.lpfnWndProc = SessionMonitorWindowProc;
     if (!RegisterClassA(&wnd_class)) {
-      session_monitor_hwnd_promise.set_value(nullptr);
+      session_monitor_hwnd_promise->set_value(nullptr);
       BOOST_LOG(error) << "Failed to register session monitor window class"sv << std::endl;
       return;
     }
@@ -250,7 +250,7 @@ int main(int argc, char *argv[]) {
       nullptr
     );
 
-    session_monitor_hwnd_promise.set_value(wnd);
+    session_monitor_hwnd_promise->set_value(wnd);
 
     if (!wnd) {
       BOOST_LOG(error) << "Failed to create session monitor window"sv << std::endl;
