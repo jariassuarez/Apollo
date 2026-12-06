@@ -577,17 +577,17 @@ namespace platf {
    * @param ec A reference to a `std::error_code` object that will store any error that occurred during the creation of the structure.
    * @return A structure that contains information about how to launch the new process.
    */
-  STARTUPINFOEXW create_startup_info(FILE *file, HANDLE *job, std::error_code &ec) {
+  void create_startup_info(STARTUPINFOEXW &startup_info, FILE *file, HANDLE *job, std::error_code &ec) {
     // Initialize a zeroed-out STARTUPINFOEXW structure and set its size
-    STARTUPINFOEXW startup_info = {};
+    startup_info = {};
     startup_info.StartupInfo.cb = sizeof(startup_info);
 
     // Allocate a process attribute list with space for 2 elements
     startup_info.lpAttributeList = allocate_proc_thread_attr_list(2);
     if (startup_info.lpAttributeList == nullptr) {
-      // If the allocation failed, set ec to an appropriate error code and return the structure
+      // If the allocation failed, set ec to an appropriate error code and return
       ec = std::make_error_code(std::errc::not_enough_memory);
-      return startup_info;
+      return;
     }
 
     if (file) {
@@ -604,7 +604,7 @@ namespace platf {
       // our inheritable handles, such as our own log file handle created by SunshineSvc).
       //
       // Note: The value we point to here must be valid for the lifetime of the attribute list,
-      // so we need to point into the STARTUPINFO instead of our log_file_variable on the stack.
+      // so we need to point into the caller-owned STARTUPINFO instead of our log_file_handle on the stack.
       UpdateProcThreadAttribute(startup_info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &startup_info.StartupInfo.hStdOutput, sizeof(startup_info.StartupInfo.hStdOutput), nullptr, nullptr);
     }
 
@@ -615,8 +615,6 @@ namespace platf {
       // so we take a HANDLE* instead of just a HANDLE to use the caller's stack storage.
       UpdateProcThreadAttribute(startup_info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, job, sizeof(*job), nullptr, nullptr);
     }
-
-    return startup_info;
   }
 
   /**
@@ -955,7 +953,8 @@ namespace platf {
   bp::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
     std::wstring start_dir = from_utf8(working_dir.string());
     HANDLE job = group ? group->native_handle() : nullptr;
-    STARTUPINFOEXW startup_info = create_startup_info(file, job ? &job : nullptr, ec);
+    STARTUPINFOEXW startup_info = {};
+    create_startup_info(startup_info, file, job ? &job : nullptr, ec);
     PROCESS_INFORMATION process_info = {};
 
     // Clone the environment to create a local copy. Boost.Process (bp) shares the environment with all spawned processes.
