@@ -645,6 +645,7 @@ namespace input {
         auto left_released = mouse_press[BUTTON_LEFT];
         if (left_released) {
           // Already released left button
+          input->mouse_left_button_timeout = nullptr;
           return;
         }
         platf::button_mouse(platf_input, BUTTON_LEFT, release);
@@ -1167,6 +1168,10 @@ namespace input {
       gamepad.id = id;
     } else if (!(packet->activeGamepadMask & (1 << packet->controllerNumber)) && gamepad.id >= 0) {
       // If this is the final event for a gamepad being removed, free the gamepad and return.
+      if (gamepad.back_timeout_id) {
+        task_pool.cancel(gamepad.back_timeout_id);
+        gamepad.back_timeout_id = nullptr;
+      }
       free_gamepad(platf_input, gamepad.id);
       gamepad.id = -1;
       return;
@@ -1218,6 +1223,10 @@ namespace input {
         if (config::input.back_button_timeout >= 0ms) {
           auto f = [input, controller = packet->controllerNumber]() {
             auto &gamepad = input->gamepads[controller];
+            if (gamepad.id < 0) {
+              gamepad.back_timeout_id = nullptr;
+              return;
+            }
 
             auto &state = gamepad.gamepad_state;
 
