@@ -125,9 +125,25 @@ namespace platf {
     }
 
     using ctx_t = util::safe_ptr<pa_context, pa_context_unref>;
-    using loop_t = util::safe_ptr<pa_mainloop, pa_mainloop_free>;
+    using loop_t = util::safe_ptr<pa_threaded_mainloop, pa_threaded_mainloop_free>;
     using op_t = util::safe_ptr<pa_operation, pa_operation_unref>;
     using string_t = util::safe_ptr<char, pa_free<char>>;
+
+    struct loop_lock_t {
+      pa_threaded_mainloop *loop;
+
+      explicit loop_lock_t(pa_threaded_mainloop *l):
+          loop(l) {
+        pa_threaded_mainloop_lock(loop);
+      }
+
+      ~loop_lock_t() {
+        pa_threaded_mainloop_unlock(loop);
+      }
+
+      loop_lock_t(const loop_lock_t &) = delete;
+      loop_lock_t &operator=(const loop_lock_t &) = delete;
+    };
 
     template<class T>
     using cb_simple_t = std::function<void(ctx_t::pointer, add_const_t<T> i)>;
@@ -196,12 +212,25 @@ namespace platf {
       std::unique_ptr<safe::event_t<ctx_event_e>> events;
       std::unique_ptr<std::function<void(ctx_t::pointer)>> events_cb;
 
-      std::thread worker;
+      bool loop_started = false;
+
+      int context_errno() {
+        loop_lock_t lock(loop.get());
+        return pa_context_errno(ctx.get());
+      }
 
       int init() {
         events = std::make_unique<safe::event_t<ctx_event_e>>();
-        loop.reset(pa_mainloop_new());
-        ctx.reset(pa_context_new(pa_mainloop_get_api(loop.get()), "sunshine"));
+        loop.reset(pa_threaded_mainloop_new());
+        if (!loop) {
+          BOOST_LOG(error) << "Couldn't create pulseaudio mainloop"sv;
+          return -1;
+        }
+        ctx.reset(pa_context_new(pa_threaded_mainloop_get_api(loop.get()), "sunshine"));
+        if (!ctx) {
+          BOOST_LOG(error) << "Couldn't create pulseaudio context"sv;
+          return -1;
+        }
 
         events_cb = std::make_unique<std::function<void(ctx_t::pointer)>>([this](ctx_t::pointer ctx) {
           switch (pa_context_get_state(ctx)) {
@@ -225,26 +254,22 @@ namespace platf {
           }
         });
 
-        pa_context_set_state_callback(ctx.get(), ctx_state_cb, events_cb.get());
+        {
+          loop_lock_t lock(loop.get());
+          pa_context_set_state_callback(ctx.get(), ctx_state_cb, events_cb.get());
 
-        auto status = pa_context_connect(ctx.get(), nullptr, PA_CONTEXT_NOFLAGS, nullptr);
-        if (status) {
-          BOOST_LOG(error) << "Couldn't connect to pulseaudio: "sv << pa_strerror(status);
-          return -1;
+          if (pa_threaded_mainloop_start(loop.get()) < 0) {
+            BOOST_LOG(error) << "Couldn't run pulseaudio main loop"sv;
+            return -1;
+          }
+          loop_started = true;
+
+          auto status = pa_context_connect(ctx.get(), nullptr, PA_CONTEXT_NOFLAGS, nullptr);
+          if (status) {
+            BOOST_LOG(error) << "Couldn't connect to pulseaudio: "sv << pa_strerror(status);
+            return -1;
+          }
         }
-
-        worker = std::thread {
-          [](loop_t::pointer loop) {
-            int retval;
-            auto status = pa_mainloop_run(loop, &retval);
-
-            if (status < 0) {
-              BOOST_LOG(error) << "Couldn't run pulseaudio main loop"sv;
-              return;
-            }
-          },
-          loop.get()
-        };
 
         auto event = events->pop();
         if (event == failed) {
@@ -257,15 +282,18 @@ namespace platf {
       int load_null(const char *name, const std::uint8_t *channel_mapping, int channels) {
         auto alarm = safe::make_alarm<int>();
 
-        op_t op {
-          pa_context_load_module(
-            ctx.get(),
-            "module-null-sink",
-            to_string(name, channel_mapping, channels).c_str(),
-            cb_i,
-            alarm.get()
-          ),
-        };
+        {
+          loop_lock_t lock(loop.get());
+          op_t op {
+            pa_context_load_module(
+              ctx.get(),
+              "module-null-sink",
+              to_string(name, channel_mapping, channels).c_str(),
+              cb_i,
+              alarm.get()
+            ),
+          };
+        }
 
         alarm->wait();
         return *alarm->status();
@@ -278,14 +306,17 @@ namespace platf {
 
         auto alarm = safe::make_alarm<int>();
 
-        op_t op {
-          pa_context_unload_module(ctx.get(), i, success_cb, alarm.get())
-        };
+        {
+          loop_lock_t lock(loop.get());
+          op_t op {
+            pa_context_unload_module(ctx.get(), i, success_cb, alarm.get())
+          };
+        }
 
         alarm->wait();
 
         if (*alarm->status()) {
-          BOOST_LOG(error) << "Couldn't unload null-sink with index ["sv << i << "]: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          BOOST_LOG(error) << "Couldn't unload null-sink with index ["sv << i << "]: "sv << pa_strerror(context_errno());
           return -1;
         }
 
@@ -332,12 +363,15 @@ namespace platf {
           }
         };
 
-        op_t op {pa_context_get_sink_info_list(ctx.get(), cb<pa_sink_info *>, &f)};
+        {
+          loop_lock_t lock(loop.get());
+          op_t op {pa_context_get_sink_info_list(ctx.get(), cb<pa_sink_info *>, &f)};
 
-        if (!op) {
-          BOOST_LOG(error) << "Couldn't create card info operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          if (!op) {
+            BOOST_LOG(error) << "Couldn't create card info operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
 
-          return std::nullopt;
+            return std::nullopt;
+          }
         }
 
         alarm->wait();
@@ -352,7 +386,7 @@ namespace platf {
         if (index.stereo == PA_INVALID_INDEX) {
           index.stereo = load_null(stereo, speaker::map_stereo, sizeof(speaker::map_stereo));
           if (index.stereo == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink for stereo: "sv << pa_strerror(pa_context_errno(ctx.get()));
+            BOOST_LOG(warning) << "Couldn't create virtual sink for stereo: "sv << pa_strerror(context_errno());
           } else {
             ++nullcount;
           }
@@ -361,7 +395,7 @@ namespace platf {
         if (index.surround51 == PA_INVALID_INDEX) {
           index.surround51 = load_null(surround51, speaker::map_surround51, sizeof(speaker::map_surround51));
           if (index.surround51 == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink for surround-51: "sv << pa_strerror(pa_context_errno(ctx.get()));
+            BOOST_LOG(warning) << "Couldn't create virtual sink for surround-51: "sv << pa_strerror(context_errno());
           } else {
             ++nullcount;
           }
@@ -370,7 +404,7 @@ namespace platf {
         if (index.surround71 == PA_INVALID_INDEX) {
           index.surround71 = load_null(surround71, speaker::map_surround71, sizeof(speaker::map_surround71));
           if (index.surround71 == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink for surround-71: "sv << pa_strerror(pa_context_errno(ctx.get()));
+            BOOST_LOG(warning) << "Couldn't create virtual sink for surround-71: "sv << pa_strerror(context_errno());
           } else {
             ++nullcount;
           }
@@ -403,7 +437,10 @@ namespace platf {
           alarm->ring(0);
         };
 
-        op_t server_op {pa_context_get_server_info(ctx.get(), cb<pa_server_info *>, &server_f)};
+        {
+          loop_lock_t lock(loop.get());
+          op_t server_op {pa_context_get_server_info(ctx.get(), cb<pa_server_info *>, &server_f)};
+        }
         alarm->wait();
         // No need to check status. If it failed just return default name.
         return sink_name;
@@ -432,7 +469,10 @@ namespace platf {
           monitor_name = sink_info->monitor_source_name;
         };
 
-        op_t sink_op {pa_context_get_sink_info_by_name(ctx.get(), sink_name.c_str(), cb<pa_sink_info *>, &sink_f)};
+        {
+          loop_lock_t lock(loop.get());
+          op_t sink_op {pa_context_get_sink_info_by_name(ctx.get(), sink_name.c_str(), cb<pa_sink_info *>, &sink_f)};
+        }
 
         alarm->wait();
         // No need to check status. If it failed just return default name.
@@ -468,23 +508,26 @@ namespace platf {
         auto alarm = safe::make_alarm<int>();
 
         BOOST_LOG(info) << "Setting default sink to: ["sv << sink << "]"sv;
-        op_t op {
-          pa_context_set_default_sink(
-            ctx.get(),
-            sink.c_str(),
-            success_cb,
-            alarm.get()
-          ),
-        };
+        {
+          loop_lock_t lock(loop.get());
+          op_t op {
+            pa_context_set_default_sink(
+              ctx.get(),
+              sink.c_str(),
+              success_cb,
+              alarm.get()
+            ),
+          };
 
-        if (!op) {
-          BOOST_LOG(error) << "Couldn't create set default-sink operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
-          return -1;
+          if (!op) {
+            BOOST_LOG(error) << "Couldn't create set default-sink operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
+            return -1;
+          }
         }
 
         alarm->wait();
         if (*alarm->status()) {
-          BOOST_LOG(error) << "Couldn't set default-sink ["sv << sink << "]: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          BOOST_LOG(error) << "Couldn't set default-sink ["sv << sink << "]: "sv << pa_strerror(context_errno());
 
           return -1;
         }
@@ -499,15 +542,18 @@ namespace platf {
         unload_null(index.surround51);
         unload_null(index.surround71);
 
-        if (worker.joinable()) {
-          pa_context_disconnect(ctx.get());
+        if (loop_started) {
+          {
+            loop_lock_t lock(loop.get());
+            pa_context_disconnect(ctx.get());
+          }
 
           KITTY_WHILE_LOOP(auto event = events->pop(), event != terminated && event != failed, {
             event = events->pop();
           })
 
-          pa_mainloop_quit(loop.get(), 0);
-          worker.join();
+          pa_threaded_mainloop_stop(loop.get());
+          loop_started = false;
         }
       }
     };
