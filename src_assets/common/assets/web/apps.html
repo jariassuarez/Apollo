@@ -183,7 +183,7 @@
                       </div>
                     </div>
                   </div>
-                  <div v-for="(cover,i) in coverCandidates" :key="'i'" class="col-12 col-sm-6 col-lg-4 mb-3"
+                  <div v-for="(cover,i) in coverCandidates" :key="cover.key" class="col-12 col-sm-6 col-lg-4 mb-3"
                     @click="useCover(cover)">
                     <div class="cover-container result">
                       <img class="rounded" :src="cover.url" />
@@ -745,7 +745,7 @@
           .then((r) => r.json())
           .then((r) => {
             if (!r.status) {
-              alert("apps.close_failed")
+              alert(this.$t("apps.close_failed"))
             }
           })
           .finally(() => {
