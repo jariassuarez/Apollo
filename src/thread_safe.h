@@ -117,6 +117,8 @@ namespace safe {
     }
 
     bool peek() {
+      std::lock_guard lg {_lock};
+
       return _continue && (bool) _status;
     }
 
@@ -229,6 +231,8 @@ namespace safe {
     }
 
     void reset() {
+      std::lock_guard lg {_lock};
+
       _status = status_t {};
       _rang = false;
     }
@@ -276,6 +280,8 @@ namespace safe {
     }
 
     bool peek() {
+      std::lock_guard lg {_lock};
+
       return _continue && !_queue.empty();
     }
 
