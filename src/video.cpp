@@ -1370,6 +1370,10 @@ namespace video {
               std::this_thread::sleep_for(20ms);
             }
 
+            if (capture_ctxs.empty()) {
+              return;
+            }
+
             while (capture_ctx_queue->running()) {
               // Release the display before reenumerating displays, since some capture backends
               // only support a single display session per device/application.
