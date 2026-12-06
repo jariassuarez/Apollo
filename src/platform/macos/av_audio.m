@@ -75,7 +75,6 @@
   if ([self.audioCaptureSession canAddInput:audioInput]) {
     [self.audioCaptureSession addInput:audioInput];
   } else {
-    [audioInput dealloc];
     return -1;
   }
 
@@ -98,7 +97,6 @@
   if ([self.audioCaptureSession canAddOutput:audioOutput]) {
     [self.audioCaptureSession addOutput:audioOutput];
   } else {
-    [audioInput release];
     [audioOutput release];
     return -1;
   }
@@ -107,7 +105,6 @@
 
   [self.audioCaptureSession startRunning];
 
-  [audioInput release];
   [audioOutput release];
 
   self.samplesArrivedSignal = [[NSCondition alloc] init];
