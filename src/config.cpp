@@ -1078,10 +1078,11 @@ namespace config {
   }
 
   std::vector<::std::string_view> &get_supported_gamepad_options() {
-    const auto options = platf::supported_gamepads(nullptr);
+    const auto &options = platf::supported_gamepads(nullptr);
     static std::vector<::std::string_view> opts {};
+    opts.clear();
     opts.reserve(options.size());
-    for (auto &opt : options) {
+    for (const auto &opt : options) {
       opts.emplace_back(opt.name);
     }
     return opts;
