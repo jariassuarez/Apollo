@@ -1739,14 +1739,18 @@ namespace platf::dxgi {
     }
 
     // Reset the image (in case this was previously a dummy)
-    img->capture_texture.reset();
-    img->capture_rt.reset();
-    img->capture_mutex.reset();
-    img->data = nullptr;
-    if (img->encoder_texture_handle) {
-      CloseHandle(img->encoder_texture_handle);
-      img->encoder_texture_handle = nullptr;
-    }
+    auto reset_img = [&]() {
+      img->capture_texture.reset();
+      img->capture_rt.reset();
+      img->capture_mutex.reset();
+      img->data = nullptr;
+      if (img->encoder_texture_handle) {
+        CloseHandle(img->encoder_texture_handle);
+        img->encoder_texture_handle = nullptr;
+      }
+    };
+    reset_img();
+    auto fg = util::fail_guard(reset_img);
 
     // Initialize format-dependent fields
     img->pixel_pitch = get_pixel_pitch();
@@ -1799,6 +1803,7 @@ namespace platf::dxgi {
     }
 
     img->data = (std::uint8_t *) img->capture_texture.get();
+    fg.disable();
 
     return 0;
   }
