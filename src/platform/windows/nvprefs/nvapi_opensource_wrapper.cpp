@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <map>
+#include <string_view>
 
 // local includes
 #include "driver_settings.h"
@@ -14,17 +15,21 @@
 
 namespace {
 
-  std::map<const char *, void *> interfaces;
+  std::map<std::string_view, void *> interfaces;
   HMODULE dll = nullptr;
 
   template<typename Func, typename... Args>
   NvAPI_Status call_interface(const char *name, Args... args) {
-    auto func = (Func *) interfaces[name];
-
-    if (!func) {
-      return interfaces.empty() ? NVAPI_API_NOT_INITIALIZED : NVAPI_NOT_SUPPORTED;
+    if (interfaces.empty()) {
+      return NVAPI_API_NOT_INITIALIZED;
     }
 
+    auto it = interfaces.find(name);
+    if (it == interfaces.end() || !it->second) {
+      return NVAPI_NOT_SUPPORTED;
+    }
+
+    auto func = (Func *) it->second;
     return func(args...);
   }
 
