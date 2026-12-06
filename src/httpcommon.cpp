@@ -5,9 +5,15 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 // standard includes
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <utility>
+
+#ifndef _WIN32
+  #include <fcntl.h>
+  #include <unistd.h>
+#endif
 
 // lib includes
 #include <boost/asio/ssl/context.hpp>
@@ -88,6 +94,11 @@ namespace http {
     try {
       std::ofstream out(file);
       out << outputTree.dump(4);  // Pretty-print with an indent of 4 spaces.
+      out.flush();
+      if (!out.good()) {
+        BOOST_LOG(error) << "error writing to the credentials file, perhaps try this again as an administrator?";
+        return -1;
+      }
     } catch (std::exception &e) {
       BOOST_LOG(error) << "error writing to the credentials file, perhaps try this again as an administrator? Details: "sv << e.what();
       return -1;
@@ -153,10 +164,39 @@ namespace http {
       return -1;
     }
 
+#ifndef _WIN32
+    {
+      int fd = ::open(pkey.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+      if (fd < 0) {
+        BOOST_LOG(error) << "Couldn't open ["sv << config::nvhttp.pkey << ']';
+        return -1;
+      }
+      const char *data = creds.pkey.data();
+      std::size_t remaining = creds.pkey.size();
+      while (remaining > 0) {
+        ssize_t written = ::write(fd, data, remaining);
+        if (written < 0) {
+          if (errno == EINTR) {
+            continue;
+          }
+          ::close(fd);
+          BOOST_LOG(error) << "Couldn't write ["sv << config::nvhttp.pkey << ']';
+          return -1;
+        }
+        data += written;
+        remaining -= static_cast<std::size_t>(written);
+      }
+      if (::close(fd) != 0) {
+        BOOST_LOG(error) << "Couldn't close ["sv << config::nvhttp.pkey << ']';
+        return -1;
+      }
+    }
+#else
     if (file_handler::write_file(pkey.c_str(), creds.pkey)) {
       BOOST_LOG(error) << "Couldn't open ["sv << config::nvhttp.pkey << ']';
       return -1;
     }
+#endif
 
     if (file_handler::write_file(cert.c_str(), creds.x509)) {
       BOOST_LOG(error) << "Couldn't open ["sv << config::nvhttp.cert << ']';
