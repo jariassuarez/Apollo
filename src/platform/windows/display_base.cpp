@@ -948,6 +948,9 @@ namespace platf::dxgi {
   };
 
   const char *display_base_t::dxgi_format_to_string(DXGI_FORMAT format) {
+    if (format < 0 || static_cast<std::size_t>(format) >= std::size(format_str) || format_str[format] == nullptr) {
+      return "UNKNOWN";
+    }
     return format_str[format];
   }
 
