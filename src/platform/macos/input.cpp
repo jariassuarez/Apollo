@@ -258,6 +258,8 @@ const KeyCodeMap kKeyCodesMap[] = {
     auto macos_input = ((macos_input_t *) input.get());
     auto event = macos_input->kb_event;
 
+    CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, key);
+
     if (key == kVK_Shift || key == kVK_RightShift ||
         key == kVK_Command || key == kVK_RightCommand ||
         key == kVK_Option || key == kVK_RightOption ||
@@ -287,7 +289,6 @@ const KeyCodeMap kKeyCodesMap[] = {
       CGEventSetType(event, kCGEventFlagsChanged);
       CGEventSetFlags(event, macos_input->kb_flags);
     } else {
-      CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, key);
       CGEventSetType(event, release ? kCGEventKeyUp : kCGEventKeyDown);
     }
 
