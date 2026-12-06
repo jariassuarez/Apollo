@@ -1739,7 +1739,7 @@ namespace platf {
     };
     static const double frequency = get_frequency();
     if (frequency) {
-      return std::chrono::nanoseconds((int64_t) ((performance_counter1 - performance_counter2) * frequency / std::nano::den));
+      return std::chrono::nanoseconds((int64_t) ((performance_counter1 - performance_counter2) * (double) std::nano::den / frequency));
     }
     return {};
   }
