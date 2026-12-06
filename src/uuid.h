@@ -5,8 +5,10 @@
 #pragma once
 
 // standard includes
-#include <random>
 #include <cstdio>
+#include <random>
+#include <stdexcept>
+#include <string>
 
 /**
  * @brief UUID utilities.
@@ -47,21 +49,27 @@ namespace uuid_util {
       }
 
       uuid_t uuid;
+      unsigned int data0, data1, data2;
       unsigned int temp16_1;
       unsigned int temp32_1, temp32_2;
 
       // Parse UUID format: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-      unsigned int data1, data2;
-      std::sscanf(
-        uuid_str.c_str(), "%8x-%4x-%4x-%4x-%8x%4x",
-        &uuid.b32[0], &data1, &data2, &temp16_1, &temp32_1, &temp32_2
-      );
+      if (std::sscanf(
+            uuid_str.c_str(), "%8x-%4x-%4x-%4x-%8x%4x",
+            &data0, &data1, &data2, &temp16_1, &temp32_1, &temp32_2
+          ) != 6) {
+        throw std::invalid_argument("Invalid UUID string format");
+      }
 
-      // Assign parsed values into uuid_t structure
-      uuid.b16[2] = static_cast<std::uint16_t>(data1);
-      uuid.b16[3] = static_cast<std::uint16_t>(data2);
-
-      // Manually splitting the last segments into bytes
+      // Store all 16 bytes consistently in big-endian byte order
+      uuid.b8[0] = (data0 >> 24) & 0xFF;
+      uuid.b8[1] = (data0 >> 16) & 0xFF;
+      uuid.b8[2] = (data0 >> 8) & 0xFF;
+      uuid.b8[3] = data0 & 0xFF;
+      uuid.b8[4] = (data1 >> 8) & 0xFF;
+      uuid.b8[5] = data1 & 0xFF;
+      uuid.b8[6] = (data2 >> 8) & 0xFF;
+      uuid.b8[7] = data2 & 0xFF;
       uuid.b8[8] = (temp16_1 >> 8) & 0xFF;
       uuid.b8[9] = temp16_1 & 0xFF;
       uuid.b8[10] = (temp32_1 >> 24) & 0xFF;
