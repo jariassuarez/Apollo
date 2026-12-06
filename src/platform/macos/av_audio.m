@@ -129,18 +129,29 @@
          fromConnection:(AVCaptureConnection *)connection {
   if (connection == self.audioConnection) {
     AudioBufferList audioBufferList;
-    CMBlockBufferRef blockBuffer;
+    CMBlockBufferRef blockBuffer = NULL;
 
-    CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sampleBuffer, NULL, &audioBufferList, sizeof(audioBufferList), NULL, NULL, 0, &blockBuffer);
+    OSStatus status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+      sampleBuffer,
+      NULL,
+      &audioBufferList,
+      sizeof(audioBufferList),
+      NULL,
+      NULL,
+      0,
+      &blockBuffer
+    );
 
-    // NSAssert(audioBufferList.mNumberBuffers == 1, @"Expected interleaved PCM format but buffer contained %u streams", audioBufferList.mNumberBuffers);
+    if (status == noErr && audioBufferList.mNumberBuffers >= 1) {
+      AudioBuffer audioBuffer = audioBufferList.mBuffers[0];
 
-    // this is safe, because an interleaved PCM stream has exactly one buffer,
-    // and we don't want to do sanity checks in a performance critical exec path
-    AudioBuffer audioBuffer = audioBufferList.mBuffers[0];
+      TPCircularBufferProduceBytes(&self->audioSampleBuffer, audioBuffer.mData, audioBuffer.mDataByteSize);
+      [self.samplesArrivedSignal signal];
+    }
 
-    TPCircularBufferProduceBytes(&self->audioSampleBuffer, audioBuffer.mData, audioBuffer.mDataByteSize);
-    [self.samplesArrivedSignal signal];
+    if (blockBuffer) {
+      CFRelease(blockBuffer);
+    }
   }
 }
 
