@@ -22,6 +22,7 @@ namespace nvenc {
     }
     if (async_event_handle) {
       CloseHandle(async_event_handle);
+      async_event_handle = nullptr;
     }
   }
 
