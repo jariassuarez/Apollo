@@ -341,15 +341,26 @@ namespace platf::dxgi {
    * Display duplicator that uses the Windows.Graphics.Capture API.
    */
   class wgc_capture_t {
+    struct shared_state_t {
+      winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame produced_frame {nullptr};
+      SRWLOCK frame_lock = SRWLOCK_INIT;
+      CONDITION_VARIABLE frame_present_cv;
+      bool closed = false;
+
+      shared_state_t() {
+        InitializeConditionVariable(&frame_present_cv);
+      }
+    };
+
     winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice uwp_device {nullptr};
     winrt::Windows::Graphics::Capture::GraphicsCaptureItem item {nullptr};
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool frame_pool {nullptr};
     winrt::Windows::Graphics::Capture::GraphicsCaptureSession capture_session {nullptr};
-    winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame produced_frame {nullptr}, consumed_frame {nullptr};
-    SRWLOCK frame_lock = SRWLOCK_INIT;
-    CONDITION_VARIABLE frame_present_cv;
+    winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame consumed_frame {nullptr};
+    winrt::event_token frame_arrived_token {};
+    std::shared_ptr<shared_state_t> state;
 
-    void on_frame_arrived(winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool const &sender, winrt::Windows::Foundation::IInspectable const &);
+    static void on_frame_arrived(const std::shared_ptr<shared_state_t> &state, winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool const &sender);
 
   public:
     wgc_capture_t();

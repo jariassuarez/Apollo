@@ -61,11 +61,25 @@ constexpr auto __mingw_uuidof<winrt::IDirect3DDxgiInterfaceAccess>() -> GUID con
 #endif
 
 namespace platf::dxgi {
-  wgc_capture_t::wgc_capture_t() {
-    InitializeConditionVariable(&frame_present_cv);
-  }
+  wgc_capture_t::wgc_capture_t():
+      state(std::make_shared<shared_state_t>()) {}
 
   wgc_capture_t::~wgc_capture_t() {
+    if (frame_pool && frame_arrived_token) {
+      frame_pool.FrameArrived(frame_arrived_token);
+      frame_arrived_token = {};
+    }
+    if (state) {
+      AcquireSRWLockExclusive(&state->frame_lock);
+      state->closed = true;
+      if (state->produced_frame) {
+        state->produced_frame.Close();
+        state->produced_frame = nullptr;
+      }
+      ReleaseSRWLockExclusive(&state->frame_lock);
+      WakeAllConditionVariable(&state->frame_present_cv);
+    }
+    release_frame();
     if (capture_session) {
       capture_session.Close();
     }
@@ -123,7 +137,12 @@ namespace platf::dxgi {
     try {
       frame_pool = winrt::Direct3D11CaptureFramePool::CreateFreeThreaded(uwp_device, static_cast<winrt::Windows::Graphics::DirectX::DirectXPixelFormat>(display->capture_format), 2, item.Size());
       capture_session = frame_pool.CreateCaptureSession(item);
-      frame_pool.FrameArrived({this, &wgc_capture_t::on_frame_arrived});
+      std::weak_ptr<shared_state_t> weak_state = state;
+      frame_arrived_token = frame_pool.FrameArrived([weak_state](winrt::Direct3D11CaptureFramePool const &sender, winrt::IInspectable const &) {
+        if (auto shared_state = weak_state.lock()) {
+          on_frame_arrived(shared_state, sender);
+        }
+      });
     } catch (winrt::hresult_error &e) {
       BOOST_LOG(error) << "Screen capture is not supported on this device for this release of Windows: failed to create capture session: [0x"sv << util::hex(e.code()).to_string_view() << ']';
       return -1;
@@ -162,7 +181,7 @@ namespace platf::dxgi {
    * To maintain parity with the original display interface, this frame will be consumed by the capture thread.
    * Acquire a read-write lock, make the produced frame available to the capture thread, then wake the capture thread.
    */
-  void wgc_capture_t::on_frame_arrived(winrt::Direct3D11CaptureFramePool const &sender, winrt::IInspectable const &) {
+  void wgc_capture_t::on_frame_arrived(const std::shared_ptr<shared_state_t> &state, winrt::Direct3D11CaptureFramePool const &sender) {
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame frame {nullptr};
     try {
       frame = sender.TryGetNextFrame();
@@ -171,14 +190,19 @@ namespace platf::dxgi {
       return;
     }
     if (frame != nullptr) {
-      AcquireSRWLockExclusive(&frame_lock);
-      if (produced_frame) {
-        produced_frame.Close();
+      AcquireSRWLockExclusive(&state->frame_lock);
+      if (state->closed) {
+        ReleaseSRWLockExclusive(&state->frame_lock);
+        frame.Close();
+        return;
+      }
+      if (state->produced_frame) {
+        state->produced_frame.Close();
       }
 
-      produced_frame = frame;
-      ReleaseSRWLockExclusive(&frame_lock);
-      WakeConditionVariable(&frame_present_cv);
+      state->produced_frame = frame;
+      ReleaseSRWLockExclusive(&state->frame_lock);
+      WakeConditionVariable(&state->frame_present_cv);
     }
   }
 
@@ -193,20 +217,24 @@ namespace platf::dxgi {
     // this CONSUMER runs in the capture thread
     release_frame();
 
-    AcquireSRWLockExclusive(&frame_lock);
-    if (produced_frame == nullptr && SleepConditionVariableSRW(&frame_present_cv, &frame_lock, timeout.count(), 0) == 0) {
-      ReleaseSRWLockExclusive(&frame_lock);
+    AcquireSRWLockExclusive(&state->frame_lock);
+    if (!state->closed && state->produced_frame == nullptr && SleepConditionVariableSRW(&state->frame_present_cv, &state->frame_lock, timeout.count(), 0) == 0) {
+      ReleaseSRWLockExclusive(&state->frame_lock);
       if (GetLastError() == ERROR_TIMEOUT) {
         return capture_e::timeout;
       } else {
         return capture_e::error;
       }
     }
-    if (produced_frame) {
-      consumed_frame = produced_frame;
-      produced_frame = nullptr;
+    if (state->closed) {
+      ReleaseSRWLockExclusive(&state->frame_lock);
+      return capture_e::error;
     }
-    ReleaseSRWLockExclusive(&frame_lock);
+    if (state->produced_frame) {
+      consumed_frame = state->produced_frame;
+      state->produced_frame = nullptr;
+    }
+    ReleaseSRWLockExclusive(&state->frame_lock);
     if (consumed_frame == nullptr) {  // spurious wakeup
       return capture_e::timeout;
     }
