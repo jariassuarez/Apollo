@@ -213,7 +213,9 @@ namespace task_pool_util {
         return std::nullopt;
       }
 
-      return std::move(*pos);
+      auto task = std::move(*pos);
+      _timer_tasks.erase(pos);
+      return task;
     }
 
     std::optional<__task> pop() {
