@@ -593,6 +593,11 @@ namespace stream {
           {
             net::packet_t packet {event.packet};
 
+            if (packet->dataLength < sizeof(std::uint16_t)) {
+              BOOST_LOG(warning) << "Control: Runt packet"sv;
+              break;
+            }
+
             auto type = *(std::uint16_t *) packet->data;
             std::string_view payload {(char *) packet->data + sizeof(type), packet->dataLength - sizeof(type)};
 
@@ -941,6 +946,11 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_LOSS_STATS], [&](session_t *session, const std::string_view &payload) {
+      if (payload.size() < 4 * sizeof(int32_t)) {
+        BOOST_LOG(warning) << "Control: Runt IDX_LOSS_STATS packet"sv;
+        return;
+      }
+
       int32_t *stats = (int32_t *) payload.data();
       auto count = stats[0];
       std::chrono::milliseconds t {stats[1]};
@@ -963,6 +973,11 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_INVALIDATE_REF_FRAMES], [&](session_t *session, const std::string_view &payload) {
+      if (payload.size() < 2 * sizeof(std::int64_t)) {
+        BOOST_LOG(warning) << "Control: Runt IDX_INVALIDATE_REF_FRAMES packet"sv;
+        return;
+      }
+
       auto frames = (std::int64_t *) payload.data();
       auto firstFrame = frames[0];
       auto lastFrame = frames[1];
@@ -978,7 +993,16 @@ namespace stream {
     server->map(packetTypes[IDX_INPUT_DATA], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_INPUT_DATA]"sv;
 
+      if (payload.size() < sizeof(int32_t)) {
+        BOOST_LOG(warning) << "Control: Runt IDX_INPUT_DATA packet"sv;
+        return;
+      }
+
       auto tagged_cipher_length = util::endian::big(*(int32_t *) payload.data());
+      if (tagged_cipher_length < 0 || static_cast<size_t>(tagged_cipher_length) > payload.size() - sizeof(tagged_cipher_length)) {
+        BOOST_LOG(warning) << "Control: Invalid IDX_INPUT_DATA length"sv;
+        return;
+      }
       std::string_view tagged_cipher {payload.data() + sizeof(tagged_cipher_length), (size_t) tagged_cipher_length};
 
       std::vector<uint8_t> plaintext;
@@ -994,7 +1018,7 @@ namespace stream {
         return;
       }
 
-      if (tagged_cipher_length >= 16 + iv.size()) {
+      if (static_cast<size_t>(tagged_cipher_length) >= 16 + iv.size()) {
         std::copy(payload.end() - 16, payload.end(), std::begin(iv));
       }
 
@@ -1006,6 +1030,11 @@ namespace stream {
 
       if (!(session->permission & crypto::PERM::server_cmd)) {
         BOOST_LOG(debug) << "Permission Exec Server Cmd deined for [" << session->device_name << "]";
+        return;
+      }
+
+      if (payload.size() < sizeof(uint8_t)) {
+        BOOST_LOG(warning) << "Control: Runt IDX_EXEC_SERVER_CMD packet"sv;
         return;
       }
 
@@ -1055,7 +1084,13 @@ namespace stream {
     server->map(packetTypes[IDX_ENCRYPTED], [server](session_t *session, const std::string_view &payload) {
       BOOST_LOG(verbose) << "type [IDX_ENCRYPTED]"sv;
 
-      auto header = (control_encrypted_p) (payload.data() - 2);
+      constexpr auto header_tail_size = sizeof(control_encrypted_t) - sizeof(std::uint16_t);
+      if (payload.size() < header_tail_size) {
+        BOOST_LOG(warning) << "Control: Runt encrypted packet"sv;
+        return;
+      }
+
+      auto header = (control_encrypted_p) (payload.data() - sizeof(std::uint16_t));
 
       auto length = util::endian::little(header->length);
       auto seq = util::endian::little(header->seq);
@@ -1066,6 +1101,10 @@ namespace stream {
       }
 
       auto tagged_cipher_length = length - 4;
+      if (tagged_cipher_length > payload.size() - header_tail_size) {
+        BOOST_LOG(warning) << "Control: Truncated encrypted packet"sv;
+        return;
+      }
       std::string_view tagged_cipher {(char *) header->payload(), (size_t) tagged_cipher_length};
 
       auto &cipher = session->control.cipher;
@@ -1097,6 +1136,11 @@ namespace stream {
         BOOST_LOG(error) << "Failed to verify tag"sv;
 
         session::stop(*session);
+        return;
+      }
+
+      if (plaintext.size() < 4) {
+        BOOST_LOG(warning) << "Control: Runt decrypted packet"sv;
         return;
       }
 
