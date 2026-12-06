@@ -272,7 +272,7 @@ namespace platf {
         }
 
         auto event = events->pop();
-        if (event == failed) {
+        if (event != ready) {
           return -1;
         }
 
@@ -539,19 +539,34 @@ namespace platf {
       }
 
       ~server_t() override {
-        unload_null(index.stereo);
-        unload_null(index.surround51);
-        unload_null(index.surround71);
-
         if (loop_started) {
+          pa_context_state_t state;
           {
             loop_lock_t lock(loop.get());
-            pa_context_disconnect(ctx.get());
+            state = pa_context_get_state(ctx.get());
           }
 
-          KITTY_WHILE_LOOP(auto event = events->pop(), event != terminated && event != failed, {
-            event = events->pop();
-          })
+          if (state == PA_CONTEXT_READY) {
+            unload_null(index.stereo);
+            unload_null(index.surround51);
+            unload_null(index.surround71);
+          }
+
+          bool wait_for_disconnect = false;
+          {
+            loop_lock_t lock(loop.get());
+            state = pa_context_get_state(ctx.get());
+            if (state != PA_CONTEXT_FAILED && state != PA_CONTEXT_TERMINATED && state != PA_CONTEXT_UNCONNECTED) {
+              pa_context_disconnect(ctx.get());
+              wait_for_disconnect = true;
+            }
+          }
+
+          if (wait_for_disconnect) {
+            KITTY_WHILE_LOOP(auto event = events->pop(), event != terminated && event != failed, {
+              event = events->pop();
+            })
+          }
 
           pa_threaded_mainloop_stop(loop.get());
           loop_started = false;
