@@ -243,7 +243,9 @@ namespace platf::dxgi {
     if (capture_access == nullptr) {
       return capture_e::error;
     }
-    capture_access->GetInterface(IID_ID3D11Texture2D, (void **) out);
+    if (FAILED(capture_access->GetInterface(IID_ID3D11Texture2D, (void **) out))) {
+      return capture_e::error;
+    }
     out_time = consumed_frame.SystemRelativeTime().count();  // raw ticks from query performance counter
     return capture_e::ok;
   }
