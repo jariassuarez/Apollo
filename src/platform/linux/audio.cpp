@@ -293,6 +293,11 @@ namespace platf {
               alarm.get()
             ),
           };
+
+          if (!op) {
+            BOOST_LOG(error) << "Couldn't create load module operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
+            return (int) PA_INVALID_INDEX;
+          }
         }
 
         alarm->wait();
@@ -311,6 +316,11 @@ namespace platf {
           op_t op {
             pa_context_unload_module(ctx.get(), i, success_cb, alarm.get())
           };
+
+          if (!op) {
+            BOOST_LOG(error) << "Couldn't create unload module operation for index ["sv << i << "]: "sv << pa_strerror(pa_context_errno(ctx.get()));
+            return -1;
+          }
         }
 
         alarm->wait();
@@ -336,14 +346,16 @@ namespace platf {
         int nullcount = 0;
 
         cb_t<pa_sink_info *> f = [&](ctx_t::pointer ctx, const pa_sink_info *sink_info, int eol) {
-          if (!sink_info) {
-            if (!eol) {
-              BOOST_LOG(error) << "Couldn't get pulseaudio sink info: "sv << pa_strerror(pa_context_errno(ctx));
-
-              alarm->ring(-1);
-            }
-
+          if (eol < 0) {
+            BOOST_LOG(error) << "Couldn't get pulseaudio sink info: "sv << pa_strerror(pa_context_errno(ctx));
+            alarm->ring(-1);
+            return;
+          }
+          if (eol > 0) {
             alarm->ring(0);
+            return;
+          }
+          if (!sink_info) {
             return;
           }
 
@@ -441,6 +453,10 @@ namespace platf {
         {
           loop_lock_t lock(loop.get());
           op_t server_op {pa_context_get_server_info(ctx.get(), cb<pa_server_info *>, &server_f)};
+          if (!server_op) {
+            BOOST_LOG(error) << "Couldn't create server info operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
+            return sink_name;
+          }
         }
         alarm->wait();
         // No need to check status. If it failed just return default name.
@@ -456,23 +472,33 @@ namespace platf {
         }
 
         cb_t<pa_sink_info *> sink_f = [&](ctx_t::pointer ctx, const pa_sink_info *sink_info, int eol) {
-          if (!sink_info) {
-            if (!eol) {
-              BOOST_LOG(error) << "Couldn't get pulseaudio sink info for ["sv << sink_name
-                               << "]: "sv << pa_strerror(pa_context_errno(ctx));
-              alarm->ring(-1);
-            }
-
+          if (eol < 0) {
+            BOOST_LOG(error) << "Couldn't get pulseaudio sink info for ["sv << sink_name
+                             << "]: "sv << pa_strerror(pa_context_errno(ctx));
+            alarm->ring(-1);
+            return;
+          }
+          if (eol > 0) {
             alarm->ring(0);
             return;
           }
+          if (!sink_info) {
+            return;
+          }
 
-          monitor_name = sink_info->monitor_source_name;
+          if (sink_info->monitor_source_name) {
+            monitor_name = sink_info->monitor_source_name;
+          }
         };
 
         {
           loop_lock_t lock(loop.get());
           op_t sink_op {pa_context_get_sink_info_by_name(ctx.get(), sink_name.c_str(), cb<pa_sink_info *>, &sink_f)};
+          if (!sink_op) {
+            BOOST_LOG(error) << "Couldn't create sink info operation for ["sv << sink_name
+                             << "]: "sv << pa_strerror(pa_context_errno(ctx.get()));
+            return monitor_name;
+          }
         }
 
         alarm->wait();
