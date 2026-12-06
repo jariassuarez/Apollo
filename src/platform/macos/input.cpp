@@ -451,15 +451,20 @@ const KeyCodeMap kKeyCodesMap[] = {
   }
 
   void scroll(input_t &input, const int high_res_distance) {
+    if (high_res_distance == 0) {
+      return;
+    }
+
     CGEventRef upEvent = CGEventCreateScrollWheelEvent(
       nullptr,
       kCGScrollEventUnitLine,
-      2,
-      high_res_distance > 0 ? 1 : -1,
-      high_res_distance
+      1,
+      high_res_distance > 0 ? 1 : -1
     );
-    CGEventPost(kCGHIDEventTap, upEvent);
-    CFRelease(upEvent);
+    if (upEvent != nullptr) {
+      CGEventPost(kCGHIDEventTap, upEvent);
+      CFRelease(upEvent);
+    }
   }
 
   void hscroll(input_t &input, int high_res_distance) {
