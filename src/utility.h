@@ -6,6 +6,7 @@
 
 // standard includes
 #include <algorithm>
+#include <cctype>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -354,23 +355,26 @@ namespace util {
     static char constexpr shift_bit = 'a' - 'A';
 
     auto is_convertable = [](char ch) -> bool {
-      if (isdigit(ch)) {
+      if (std::isdigit(static_cast<unsigned char>(ch))) {
         return true;
       }
 
       ch |= shift_bit;
 
-      if ('a' > ch || ch > 'z') {
+      if ('a' > ch || ch > 'f') {
         return false;
       }
 
       return true;
     };
 
-    auto buf_size = std::count_if(std::begin(hex), std::end(hex), is_convertable) / 2;
+    auto buf_size = static_cast<std::size_t>(std::count_if(std::begin(hex), std::end(hex), is_convertable)) / 2;
+    if (buf_size > sizeof(T)) {
+      buf_size = sizeof(T);
+    }
     auto padding = sizeof(T) - buf_size;
 
-    const char *data = hex.data() + hex.size() - 1;
+    const char *data = hex.empty() ? nullptr : hex.data() + hex.size() - 1;
 
     auto convert = [](char ch) -> std::uint8_t {
       if (ch >= '0' && ch <= '9') {
