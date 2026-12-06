@@ -921,7 +921,8 @@
         if (!this.editForm.name) {
           return;
         }
-        this.editForm["exit-timeout"] = parseInt(this.editForm["exit-timeout"]) || 5
+        const t = parseInt(this.editForm["exit-timeout"], 10);
+        this.editForm["exit-timeout"] = Number.isNaN(t) ? 5 : t;
         this.editForm["scale-factor"] = parseInt(this.editForm["scale-factor"]) || 100
         this.editForm["image-path"] = this.editForm["image-path"].toString().trim().replace(/"/g, '');
         delete this.editForm.id;
