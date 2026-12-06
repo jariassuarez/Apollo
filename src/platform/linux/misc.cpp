@@ -251,7 +251,7 @@ std::string get_local_ip_for_gateway() {
   struct rtattr *rtAttr;
   int len = 0;
 
-  memset(nlMsg, 0, sizeof(struct nlmsghdr));
+  memset(buffer, 0, sizeof(buffer));
   nlMsg->nlmsg_len = NLMSG_LENGTH(sizeof(struct rtmsg));
   nlMsg->nlmsg_type = RTM_GETROUTE;
   nlMsg->nlmsg_flags = NLM_F_DUMP | NLM_F_REQUEST;
@@ -267,9 +267,10 @@ std::string get_local_ip_for_gateway() {
   std::string local_ip;
   bool found = false;
 
-  while ((len = recv(fd, nlMsg, sizeof(buffer), 0)) > 0) {
+  while ((len = recv(fd, buffer, sizeof(buffer), 0)) > 0) {
+    nlMsg = (struct nlmsghdr *)buffer;
     for (; NLMSG_OK(nlMsg, len); nlMsg = NLMSG_NEXT(nlMsg, len)) {
-      if (nlMsg->nlmsg_type == NLMSG_DONE) {
+      if (nlMsg->nlmsg_type == NLMSG_DONE || nlMsg->nlmsg_type == NLMSG_ERROR) {
         found = true;
         break;
       }
