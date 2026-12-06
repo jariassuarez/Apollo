@@ -1061,11 +1061,11 @@ namespace platf {
           return capture_e::error;
         }
 
+        std::fill_n(sd->fds, 4, -1);
         for (int y = 0; y < 4; ++y) {
           if (!fb->handles[y]) {
             // setting sd->fds[y] to a negative value indicates that sd->offsets[y] and sd->pitches[y]
             // are uninitialized and contain invalid values.
-            sd->fds[y] = -1;
             // It's not clear whether there could still be valid handles left.
             // So, continue anyway.
             // TODO: Is this redundant?
@@ -1078,7 +1078,6 @@ namespace platf {
             return capture_e::error;
           }
 
-          sd->fds[y] = file[y].el;
           sd->offsets[y] = fb->offsets[y];
           sd->pitches[y] = fb->pitches[y];
         }
@@ -1096,6 +1095,12 @@ namespace platf {
         }
 
         update_cursor();
+
+        for (int y = 0; y < 4; ++y) {
+          if (fb->handles[y]) {
+            sd->fds[y] = file[y].el;
+          }
+        }
 
         return capture_e::ok;
       }
@@ -1425,7 +1430,8 @@ namespace platf {
         auto img = (egl::img_descriptor_t *) img_out.get();
         img->reset();
 
-        auto status = refresh(fb_fd, &img->sd, img->frame_timestamp);
+        egl::surface_descriptor_t sd;
+        auto status = refresh(fb_fd, &sd, img->frame_timestamp);
         if (status != capture_e::ok) {
           return status;
         }
@@ -1452,6 +1458,7 @@ namespace platf {
           img->data = nullptr;
         }
 
+        img->sd = sd;
         for (auto x = 0; x < 4; ++x) {
           fb_fd[x].release();
         }
