@@ -550,17 +550,26 @@ namespace cuda {
 
     class ctx_t {
     public:
-      ctx_t(NVFBC_SESSION_HANDLE handle) {
+      ctx_t(NVFBC_SESSION_HANDLE handle):
+          handle {handle} {
         NVFBC_BIND_CONTEXT_PARAMS params {NVFBC_BIND_CONTEXT_PARAMS_VER};
 
         if (func.nvFBCBindContext(handle, &params)) {
           BOOST_LOG(error) << "Couldn't bind NvFBC context to current thread: " << func.nvFBCGetLastErrorStr(handle);
+        } else {
+          bound = true;
         }
+      }
 
-        this->handle = handle;
+      void invalidate() {
+        bound = false;
       }
 
       ~ctx_t() {
+        if (!bound) {
+          return;
+        }
+
         NVFBC_RELEASE_CONTEXT_PARAMS params {NVFBC_RELEASE_CONTEXT_PARAMS_VER};
         if (func.nvFBCReleaseContext(handle, &params)) {
           BOOST_LOG(error) << "Couldn't release NvFBC context from current thread: " << func.nvFBCGetLastErrorStr(handle);
@@ -568,6 +577,7 @@ namespace cuda {
       }
 
       NVFBC_SESSION_HANDLE handle;
+      bool bound {false};
     };
 
     class handle_t {
@@ -682,6 +692,8 @@ namespace cuda {
         ctx_t ctx {handle};
         if (func.nvFBCDestroyHandle(handle, &params)) {
           BOOST_LOG(error) << "Couldn't destroy session handle: "sv << func.nvFBCGetLastErrorStr(handle);
+        } else {
+          ctx.invalidate();
         }
 
         handle_flags[SESSION_HANDLE] = false;
@@ -774,10 +786,10 @@ namespace cuda {
         // Force display_t::capture to initialize handle_t::capture
         cursor_visible = !*cursor;
 
-        ctx_t ctx {handle.handle};
         auto fg = util::fail_guard([&]() {
           handle.reset();
         });
+        ctx_t ctx {handle.handle};
 
         sleep_overshoot_logger.reset();
 
