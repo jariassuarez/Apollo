@@ -1709,6 +1709,9 @@ namespace video {
       ctx->thread_count = ctx->slices;
 
       AVDictionary *options {nullptr};
+      auto options_fg = util::fail_guard([&options]() {
+        av_dict_free(&options);
+      });
       auto handle_option = [&options, &config](const encoder_t::option_t &option) {
         std::visit(
           util::overloaded {
