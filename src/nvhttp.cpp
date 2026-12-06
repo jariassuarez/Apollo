@@ -150,6 +150,9 @@ namespace nvhttp {
 
   // uniqueID, session
   std::unordered_map<std::string, pair_session_t> map_id_sess;
+  std::unordered_map<std::string, std::chrono::steady_clock::time_point> map_id_sess_time;
+  constexpr std::size_t MAX_PENDING_PAIR_SESSIONS = 16;
+  constexpr auto PAIR_SESSION_EXPIRE_DURATION = 5min;
   client_t client_root;
   std::atomic<uint32_t> session_id_counter;
 
@@ -477,7 +480,23 @@ namespace nvhttp {
 
   void remove_session(const pair_session_t &sess) {
     std::lock_guard lg {pair_mutex};
+    map_id_sess_time.erase(sess.client.uniqueID);
     map_id_sess.erase(sess.client.uniqueID);
+  }
+
+  void prune_expired_pair_sessions() {
+    auto now = std::chrono::steady_clock::now();
+    for (auto it = map_id_sess.begin(); it != map_id_sess.end();) {
+      auto time_it = map_id_sess_time.find(it->first);
+      if (time_it == map_id_sess_time.end() || (now - time_it->second > PAIR_SESSION_EXPIRE_DURATION)) {
+        if (time_it != map_id_sess_time.end()) {
+          map_id_sess_time.erase(time_it);
+        }
+        it = map_id_sess.erase(it);
+      } else {
+        ++it;
+      }
+    }
   }
 
   void fail_pair(pair_session_t &sess, pt::ptree &tree, const std::string status_msg) {
@@ -743,6 +762,14 @@ namespace nvhttp {
     args_t::const_iterator it;
     if (it = args.find("phrase"); it != std::end(args)) {
       if (it->second == "getservercert"sv) {
+        prune_expired_pair_sessions();
+
+        if (map_id_sess.find(uniqID) == map_id_sess.end() && map_id_sess.size() >= MAX_PENDING_PAIR_SESSIONS) {
+          tree.put("root.<xmlattr>.status_code", 503);
+          tree.put("root.<xmlattr>.status_message", "Too many pending pairing sessions");
+          return;
+        }
+
         pair_session_t sess;
 
         auto deviceName { get_arg(args, "devicename") };
@@ -751,12 +778,14 @@ namespace nvhttp {
           deviceName = "Legacy Moonlight Client";
         }
 
+        std::string sess_key = uniqID;
         sess.client.uniqueID = std::move(uniqID);
         sess.client.name = std::move(deviceName);
         sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
 
         BOOST_LOG(debug) << sess.client.cert;
-        auto ptr = map_id_sess.emplace(sess.client.uniqueID, std::move(sess)).first;
+        auto ptr = map_id_sess.insert_or_assign(sess_key, std::move(sess)).first;
+        map_id_sess_time[sess_key] = std::chrono::steady_clock::now();
 
         ptr->second.async_insert_pin.salt = std::move(get_arg(args, "salt"));
 
@@ -863,6 +892,7 @@ namespace nvhttp {
     bool success = false;
     {
       std::lock_guard lg {pair_mutex};
+      prune_expired_pair_sessions();
       if (map_id_sess.empty()) {
         return false;
       }
@@ -1791,6 +1821,7 @@ namespace nvhttp {
     {
       std::lock_guard lg {pair_mutex};
       map_id_sess.clear();
+      map_id_sess_time.clear();
     }
   }
 
