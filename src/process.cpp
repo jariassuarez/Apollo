@@ -1080,8 +1080,8 @@ namespace proc {
     auto input_with_index = ss.str();
 
     // CRC32 then truncate to signed 32-bit range due to client limitations
-    auto id_no_index = std::to_string(abs((int32_t) calculate_crc32(input_no_index)));
-    auto id_with_index = std::to_string(abs((int32_t) calculate_crc32(input_with_index)));
+    auto id_no_index = std::to_string(static_cast<int32_t>(calculate_crc32(input_no_index) & 0x7FFFFFFF));
+    auto id_with_index = std::to_string(static_cast<int32_t>(calculate_crc32(input_with_index) & 0x7FFFFFFF));
 
     return std::make_tuple(id_no_index, id_with_index);
   }
