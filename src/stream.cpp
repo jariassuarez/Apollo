@@ -359,8 +359,6 @@ namespace stream {
 
     std::chrono::steady_clock::time_point pingTimeout;
 
-    safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;
-
     boost::asio::ip::address localAddress;
 
     struct {
@@ -422,7 +420,11 @@ namespace stream {
     safe::mail_raw_t::event_t<bool> shutdown_event;
     safe::signal_t controlEnd;
 
+    std::atomic<bool> graceful_stop {false};
     std::atomic<session::state_e> state;
+
+    // Must be declared last so broadcast threads are joined before session members are destroyed
+    safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;
   };
 
   /**
@@ -1199,6 +1201,27 @@ namespace stream {
               {
                 auto ptslg = server->_peer_to_session.lock();
                 server->_peer_to_session->erase(session->control.peer);
+              }
+
+              if (session->graceful_stop.load(std::memory_order_acquire)) {
+                // reason: graceful termination
+                std::uint32_t reason = 0x80030023;
+
+                control_terminate_t plaintext;
+                plaintext.header.type = packetTypes[IDX_TERMINATION];
+                plaintext.header.payloadLength = sizeof(plaintext.ec);
+                plaintext.ec = util::endian::big<uint32_t>(reason);
+
+                std::array<std::uint8_t,
+                  sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+                  encrypted_payload;
+                auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+
+                if (server->send(payload, session->control.peer)) {
+                  TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
+                  BOOST_LOG(warning) << "Couldn't send termination code to ["sv << addr << ':' << port << ']';
+                }
+                server->flush();
               }
 
               enet_peer_disconnect_now(session->control.peer, 0);
@@ -2035,35 +2058,14 @@ namespace stream {
 
     void graceful_stop(session_t& session) {
       while_starting_do_nothing(session.state);
+      session.graceful_stop.store(true, std::memory_order_release);
       auto expected = state_e::RUNNING;
       auto already_stopping = !session.state.compare_exchange_strong(expected, state_e::STOPPING);
       if (already_stopping) {
         return;
       }
 
-      // reason: graceful termination
-      std::uint32_t reason = 0x80030023;
-
-      control_terminate_t plaintext;
-      plaintext.header.type = packetTypes[IDX_TERMINATION];
-      plaintext.header.payloadLength = sizeof(plaintext.ec);
-      plaintext.ec = util::endian::big<uint32_t>(reason);
-
-      // We may not have gotten far enough to have an ENet connection yet
-      if (session.control.peer) {
-        std::array<std::uint8_t,
-          sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
-          encrypted_payload;
-        auto payload = stream::encode_control(&session, util::view(plaintext), encrypted_payload);
-
-        if (send(session, payload)) {
-          TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session.control.peer->address.address));
-          BOOST_LOG(warning) << "Couldn't send termination code to ["sv << addr << ':' << port << ']';
-        }
-      }
-
       session.shutdown_event->raise(true);
-      session.controlEnd.raise(true);
     }
 
     void join(session_t &session) {
