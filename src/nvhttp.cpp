@@ -482,16 +482,16 @@ namespace nvhttp {
     BOOST_LOG(warning) << "Pair attempt failed due to " << status_msg;
   }
 
-  void getservercert(pair_session_t &sess, pt::ptree &tree, const std::string &pin) {
+  bool getservercert(pair_session_t &sess, pt::ptree &tree, const std::string &pin) {
     if (sess.last_phase != PAIR_PHASE::NONE) {
       fail_pair(sess, tree, "Out of order call to getservercert");
-      return;
+      return false;
     }
     sess.last_phase = PAIR_PHASE::GETSERVERCERT;
 
     if (sess.async_insert_pin.salt.size() < 32) {
       fail_pair(sess, tree, "Salt too short");
-      return;
+      return false;
     }
 
     std::string_view salt_view {sess.async_insert_pin.salt.data(), 32};
@@ -504,6 +504,7 @@ namespace nvhttp {
     tree.put("root.paired", 1);
     tree.put("root.plaincert", util::hex_vec(conf_intern.servercert, true));
     tree.put("root.<xmlattr>.status_code", 200);
+    return true;
   }
 
   void clientchallenge(pair_session_t &sess, pt::ptree &tree, const std::string &challenge) {
@@ -851,9 +852,11 @@ namespace nvhttp {
     }
 
     auto &sess = std::begin(map_id_sess)->second;
-    getservercert(sess, tree, pin);
+    auto async_response = std::move(sess.async_insert_pin.response);
+    sess.async_insert_pin.response = std::decay_t<decltype(async_response.left())>();
 
-    if (!name.empty()) {
+    bool success = getservercert(sess, tree, pin);
+    if (success && !name.empty()) {
       sess.client.name = name;
     }
 
@@ -861,7 +864,6 @@ namespace nvhttp {
     std::ostringstream data;
     pt::write_xml(data, tree);
 
-    auto &async_response = sess.async_insert_pin.response;
     if (async_response.has_left() && async_response.left()) {
       async_response.left()->write(data.str());
     } else if (async_response.has_right() && async_response.right()) {
@@ -870,10 +872,8 @@ namespace nvhttp {
       return false;
     }
 
-    // reset async_response
-    async_response = std::decay_t<decltype(async_response.left())>();
     // response to the current request
-    return true;
+    return success;
   }
 
   template<class T>
