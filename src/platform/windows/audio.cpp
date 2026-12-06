@@ -507,7 +507,7 @@ namespace platf::audio {
 
       REFERENCE_TIME default_latency;
       audio_client->GetDevicePeriod(&default_latency, nullptr);
-      default_latency_ms = default_latency / 1000;
+      default_latency_ms = std::max<REFERENCE_TIME>(1, default_latency / 10000);
 
       std::uint32_t frames;
       status = audio_client->GetBufferSize(&frames);
