@@ -375,6 +375,7 @@ function install_cuda() {
     local patch_dir="${script_dir}/../packaging/linux/patches/${architecture}"
     if [ -d "$patch_dir" ]; then
       for patch in "$patch_dir"/*.patch; do
+        [ -e "$patch" ] || continue
         echo "Applying patch: $patch"
         patch -p2 \
           --backup \
@@ -444,7 +445,7 @@ function run_step_deps() {
 
   # reload the environment
   # shellcheck source=/dev/null
-  source ~/.bashrc
+  [ -f ~/.bashrc ] && source ~/.bashrc || true
 
   #set gcc version based on distros
   if [ "$distro" == "arch" ]; then
