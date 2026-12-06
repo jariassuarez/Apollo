@@ -196,8 +196,8 @@ LONG changeDisplaySettings2(const wchar_t* deviceName, int width, int height, in
 			{
 				delete displayArray[iIndex];
 			}
-			displayArray.clear();
 		}
+		displayArray.clear();
 	}
 
 	// After performing the isolated display movements, do the regular movements
