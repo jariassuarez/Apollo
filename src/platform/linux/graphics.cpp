@@ -86,15 +86,21 @@ namespace gl {
   }
 
   std::string shader_t::err_str() {
-    int length;
+    int length = 0;
     ctx.GetShaderiv(handle(), GL_INFO_LOG_LENGTH, &length);
+    if (length <= 0) {
+      return {};
+    }
 
     std::string string;
     string.resize(length);
 
     ctx.GetShaderInfoLog(handle(), length, &length, string.data());
+    if (length <= 0) {
+      return {};
+    }
 
-    string.resize(length - 1);
+    string.resize(length);
 
     return string;
   }
@@ -162,15 +168,21 @@ namespace gl {
   }
 
   std::string program_t::err_str() {
-    int length;
+    int length = 0;
     ctx.GetProgramiv(handle(), GL_INFO_LOG_LENGTH, &length);
+    if (length <= 0) {
+      return {};
+    }
 
     std::string string;
     string.resize(length);
 
-    ctx.GetShaderInfoLog(handle(), length, &length, string.data());
+    ctx.GetProgramInfoLog(handle(), length, &length, string.data());
+    if (length <= 0) {
+      return {};
+    }
 
-    string.resize(length - 1);
+    string.resize(length);
 
     return string;
   }
