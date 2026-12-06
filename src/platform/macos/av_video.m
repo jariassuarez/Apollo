@@ -63,8 +63,10 @@
 
   if ([self.session canAddInput:screenInput]) {
     [self.session addInput:screenInput];
+    [screenInput release];
   } else {
     [screenInput release];
+    [self release];
     return nil;
   }
 
@@ -74,10 +76,11 @@
 }
 
 - (void)dealloc {
+  [self.session stopRunning];
+  [self.session release];
   [self.videoOutputs release];
   [self.captureCallbacks release];
   [self.captureSignals release];
-  [self.session stopRunning];
   [super dealloc];
 }
 
@@ -100,6 +103,7 @@
     dispatch_queue_attr_t qos = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, DISPATCH_QUEUE_PRIORITY_HIGH);
     dispatch_queue_t recordingQueue = dispatch_queue_create("videoCaptureQueue", qos);
     [videoOutput setSampleBufferDelegate:self queue:recordingQueue];
+    dispatch_release(recordingQueue);
 
     [self.session stopRunning];
 
@@ -114,6 +118,7 @@
     dispatch_semaphore_t signal = dispatch_semaphore_create(0);
 
     [self.videoOutputs setObject:videoOutput forKey:videoConnection];
+    [videoOutput release];
     [self.captureCallbacks setObject:frameCallback forKey:videoConnection];
     [self.captureSignals setObject:signal forKey:videoConnection];
 

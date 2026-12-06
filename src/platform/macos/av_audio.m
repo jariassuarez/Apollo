@@ -40,7 +40,7 @@
     [result addObject:[device localizedName]];
   }
 
-  return result;
+  return [result autorelease];
 }
 
 + (AVCaptureDevice *)findMicrophone:(NSString *)name {
@@ -56,9 +56,20 @@
 - (void)dealloc {
   // make sure we don't process any further samples
   self.audioConnection = nil;
+  if (self.audioCaptureSession != nil) {
+    for (AVCaptureOutput *output in self.audioCaptureSession.outputs) {
+      if ([output isKindOfClass:[AVCaptureAudioDataOutput class]]) {
+        [(AVCaptureAudioDataOutput *) output setSampleBufferDelegate:nil queue:NULL];
+      }
+    }
+    [self.audioCaptureSession stopRunning];
+    [self.audioCaptureSession release];
+    self.audioCaptureSession = nil;
+  }
   // make sure nothing gets stuck on this signal
   [self.samplesArrivedSignal signal];
   [self.samplesArrivedSignal release];
+  self.samplesArrivedSignal = nil;
   TPCircularBufferCleanup(&audioSampleBuffer);
   [super dealloc];
 }
@@ -93,6 +104,7 @@
   dispatch_queue_t recordingQueue = dispatch_queue_create("audioSamplingQueue", qos);
 
   [audioOutput setSampleBufferDelegate:self queue:recordingQueue];
+  dispatch_release(recordingQueue);
 
   if ([self.audioCaptureSession canAddOutput:audioOutput]) {
     [self.audioCaptureSession addOutput:audioOutput];
