@@ -22,10 +22,11 @@
   NSMutableArray *result = [NSMutableArray array];
 
   for (uint32_t i = 0; i < count; i++) {
+    NSString *displayName = [self getDisplayName:displays[i]] ?: [NSString stringWithFormat:@"%u", displays[i]];
     [result addObject:@{
       @"id": [NSNumber numberWithUnsignedInt:displays[i]],
       @"name": [NSString stringWithFormat:@"%d", displays[i]],
-      @"displayName": [self getDisplayName:displays[i]],
+      @"displayName": displayName,
     }];
   }
 
