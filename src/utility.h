@@ -766,6 +766,10 @@ namespace util {
     }
 
     wrap_ptr &operator=(wrap_ptr &&other) noexcept {
+      if (this == &other) {
+        return *this;
+      }
+
       if (_own_ptr) {
         delete _p;
       }
@@ -781,6 +785,10 @@ namespace util {
     template<class V>
     wrap_ptr &operator=(std::unique_ptr<V> &&uniq_ptr) {
       static_assert(std::is_base_of_v<element_type, V>, "element_type must be base class of V");
+      if (_own_ptr && _p != uniq_ptr.get()) {
+        delete _p;
+      }
+
       _own_ptr = true;
       _p = uniq_ptr.release();
 

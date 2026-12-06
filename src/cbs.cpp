@@ -39,6 +39,14 @@ namespace cbs {
     }
 
     frag_t &operator=(frag_t &&o) {
+      if (this == &o) {
+        return *this;
+      }
+
+      if (data || units) {
+        ff_cbs_fragment_free(this);
+      }
+
       std::copy((std::uint8_t *) &o, (std::uint8_t *) (&o + 1), (std::uint8_t *) this);
 
       o.data = nullptr;
