@@ -457,6 +457,8 @@ namespace proc {
         if (!(_app.cmd.empty() && ec == std::errc::permission_denied)) {
           return -1;
         }
+        ec.clear();
+        continue;
       }
 
       child.wait();
@@ -757,6 +759,8 @@ namespace proc {
 
       if (ec) {
         BOOST_LOG(warning) << "System: "sv << ec.message();
+        ec.clear();
+        continue;
       }
 
       child.wait();
