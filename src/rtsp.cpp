@@ -360,8 +360,9 @@ namespace rtsp_stream {
         socket->read();
       });
 
-      auto begin = std::max(socket->begin - 4, socket->begin);
-      auto buf_size = bytes + (begin - socket->begin);
+      auto lookback = std::min<std::size_t>(4, socket->begin - socket->msg_buf.data());
+      auto begin = socket->begin - lookback;
+      auto buf_size = bytes + lookback;
       auto end = begin + buf_size;
 
       constexpr auto needle = "\r\n\r\n"sv;
