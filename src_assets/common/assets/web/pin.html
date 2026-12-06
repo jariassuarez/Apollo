@@ -665,12 +665,21 @@
         })
           .then((r) => r.json())
           .then((r) => {
-            this.unpairAllPressed = false;
             this.unpairAllStatus = r.status;
             setTimeout(() => {
               this.unpairAllStatus = null;
             }, 5000);
             this.refreshClients();
+          })
+          .catch((e) => {
+            console.error(e);
+            this.unpairAllStatus = false;
+            setTimeout(() => {
+              this.unpairAllStatus = null;
+            }, 5000);
+          })
+          .finally(() => {
+            this.unpairAllPressed = false;
           });
       },
       unpairSingle(uuid) {

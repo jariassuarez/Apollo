@@ -214,11 +214,20 @@
           })
             .then((r) => r.json())
             .then((r) => {
-              this.closeAppPressed = false;
               this.closeAppStatus = r.status;
               setTimeout(() => {
                 this.closeAppStatus = null;
               }, 5000);
+            })
+            .catch((e) => {
+              console.error(e);
+              this.closeAppStatus = false;
+              setTimeout(() => {
+                this.closeAppStatus = null;
+              }, 5000);
+            })
+            .finally(() => {
+              this.closeAppPressed = false;
             });
         },
         copyLogs() {
@@ -285,11 +294,20 @@
           })
             .then((r) => r.json())
             .then((r) => {
-              this.ddResetPressed = false;
               this.ddResetStatus = r.status;
               setTimeout(() => {
                 this.ddResetStatus = null;
               }, 5000);
+            })
+            .catch((e) => {
+              console.error(e);
+              this.ddResetStatus = false;
+              setTimeout(() => {
+                this.ddResetStatus = null;
+              }, 5000);
+            })
+            .finally(() => {
+              this.ddResetPressed = false;
             });
         },
       },
