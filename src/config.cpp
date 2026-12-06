@@ -878,6 +878,17 @@ namespace config {
     input = to_bool(tmp);
   }
 
+  void bool_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, std::optional<int> &input) {
+    std::string tmp;
+    string_f(vars, name, tmp);
+
+    if (tmp.empty()) {
+      return;
+    }
+
+    input = to_bool(tmp) ? 1 : 0;
+  }
+
   void double_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, double &input) {
     std::string tmp;
     string_f(vars, name, tmp);
@@ -1167,9 +1178,9 @@ namespace config {
       video.amd.amd_usage_av1 = amd::usage_from_view<amd::usage_av1_e>(usage, video.amd.amd_usage_av1);
     }
 
-    bool_f(vars, "amd_preanalysis", (bool &) video.amd.amd_preanalysis);
-    bool_f(vars, "amd_vbaq", (bool &) video.amd.amd_vbaq);
-    bool_f(vars, "amd_enforce_hrd", (bool &) video.amd.amd_enforce_hrd);
+    bool_f(vars, "amd_preanalysis", video.amd.amd_preanalysis);
+    bool_f(vars, "amd_vbaq", video.amd.amd_vbaq);
+    bool_f(vars, "amd_enforce_hrd", video.amd.amd_enforce_hrd);
 
     int_f(vars, "vt_coder", video.vt.vt_coder, vt::coder_from_view);
     int_f(vars, "vt_software", video.vt.vt_allow_sw, vt::allow_software_from_view);
