@@ -166,7 +166,7 @@
         }
       },
       created() {
-        fetch("/api/config")
+        fetch("./api/config", { credentials: 'include' })
           .then((r) => r.json())
           .then((r) => {
             this.platform = r.platform;
@@ -285,7 +285,7 @@
         },
         ddResetPersistence() {
           this.ddResetPressed = true;
-          fetch("/api/reset-display-device-persistence", {
+          fetch("./api/reset-display-device-persistence", {
             credentials: 'include',
             method: 'POST',
             headers: {
