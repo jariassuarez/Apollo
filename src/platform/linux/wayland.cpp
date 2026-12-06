@@ -232,29 +232,30 @@ namespace wl {
       return false;
     }
 
-    int drm_fd = -1;
+    int fd = -1;
     for (int i = 0; i < n; i++) {
       if (devices[i]->available_nodes & (1 << DRM_NODE_RENDER)) {
-        drm_fd = open(devices[i]->nodes[DRM_NODE_RENDER], O_RDWR);
-        if (drm_fd >= 0) {
+        fd = open(devices[i]->nodes[DRM_NODE_RENDER], O_RDWR);
+        if (fd >= 0) {
           break;
         }
       }
     }
     drmFreeDevices(devices, n);
 
-    if (drm_fd < 0) {
+    if (fd < 0) {
       BOOST_LOG(error) << "Failed to open DRM render node"sv;
       return false;
     }
 
-    gbm_device = gbm_create_device(drm_fd);
+    gbm_device = gbm_create_device(fd);
     if (!gbm_device) {
-      close(drm_fd);
+      close(fd);
       BOOST_LOG(error) << "Failed to create GBM device"sv;
       return false;
     }
 
+    drm_fd = fd;
     return true;
   }
 
@@ -286,6 +287,26 @@ namespace wl {
       } {
   }
 
+  // Cancel any in-flight capture and clean up its temporary resources
+  void dmabuf_t::cancel() {
+    if (active_params) {
+      zwp_linux_buffer_params_v1_destroy(active_params);
+      active_params = nullptr;
+    }
+
+    if (active_frame) {
+      zwlr_screencopy_frame_v1_destroy(active_frame);
+      active_frame = nullptr;
+    }
+
+    cleanup_gbm();
+
+    if (status == WAITING) {
+      get_next_frame()->destroy();
+      status = READY;
+    }
+  }
+
   // Start capture
   void dmabuf_t::listen(
     zwlr_screencopy_manager_v1 *screencopy_manager,
@@ -293,6 +314,8 @@ namespace wl {
     wl_output *output,
     bool blend_cursor
   ) {
+    cancel();
+
     this->dmabuf_interface = dmabuf_interface;
     // Reset state
     shm_info.supported = false;
@@ -304,6 +327,7 @@ namespace wl {
       blend_cursor ? 1 : 0,
       output
     );
+    active_frame = frame;
 
     // Store frame data pointer for callbacks
     zwlr_screencopy_frame_v1_set_user_data(frame, this);
@@ -315,16 +339,20 @@ namespace wl {
   }
 
   dmabuf_t::~dmabuf_t() {
-    cleanup_gbm();
+    cancel();
 
     for (auto &frame : frames) {
       frame.destroy();
     }
 
     if (gbm_device) {
-      // We should close the DRM FD, but it's owned by GBM
       gbm_device_destroy(gbm_device);
       gbm_device = nullptr;
+    }
+
+    if (drm_fd >= 0) {
+      close(drm_fd);
+      drm_fd = -1;
     }
   }
 
@@ -370,6 +398,9 @@ namespace wl {
   void dmabuf_t::create_and_copy_dmabuf(zwlr_screencopy_frame_v1 *frame) {
     if (!init_gbm()) {
       BOOST_LOG(error) << "Failed to initialize GBM"sv;
+      if (active_frame == frame) {
+        active_frame = nullptr;
+      }
       zwlr_screencopy_frame_v1_destroy(frame);
       status = REINIT;
       return;
@@ -379,6 +410,9 @@ namespace wl {
     current_bo = gbm_bo_create(gbm_device, dmabuf_info.width, dmabuf_info.height, dmabuf_info.format, GBM_BO_USE_RENDERING);
     if (!current_bo) {
       BOOST_LOG(error) << "Failed to create GBM buffer"sv;
+      if (active_frame == frame) {
+        active_frame = nullptr;
+      }
       zwlr_screencopy_frame_v1_destroy(frame);
       status = REINIT;
       return;
@@ -390,6 +424,9 @@ namespace wl {
       BOOST_LOG(error) << "Failed to get buffer FD"sv;
       gbm_bo_destroy(current_bo);
       current_bo = nullptr;
+      if (active_frame == frame) {
+        active_frame = nullptr;
+      }
       zwlr_screencopy_frame_v1_destroy(frame);
       status = REINIT;
       return;
@@ -400,6 +437,7 @@ namespace wl {
 
     // Store in surface descriptor for later use
     auto next_frame = get_next_frame();
+    next_frame->destroy();
     next_frame->sd.fds[0] = fd;
     next_frame->sd.pitches[0] = stride;
     next_frame->sd.offsets[0] = 0;
@@ -407,6 +445,7 @@ namespace wl {
 
     // Create linux-dmabuf buffer
     auto params = zwp_linux_dmabuf_v1_create_params(dmabuf_interface);
+    active_params = params;
     zwp_linux_buffer_params_v1_add(params, fd, 0, 0, stride, modifier >> 32, modifier & 0xffffffff);
 
     // Add listener for buffer creation
@@ -432,10 +471,16 @@ namespace wl {
     } else if (shm_info.supported) {
       // SHM fallback would go here
       BOOST_LOG(warning) << "SHM capture not implemented"sv;
+      if (active_frame == frame) {
+        active_frame = nullptr;
+      }
       zwlr_screencopy_frame_v1_destroy(frame);
       status = REINIT;
     } else {
       BOOST_LOG(error) << "No supported buffer types"sv;
+      if (active_frame == frame) {
+        active_frame = nullptr;
+      }
       zwlr_screencopy_frame_v1_destroy(frame);
       status = REINIT;
     }
@@ -449,6 +494,11 @@ namespace wl {
   ) {
     auto frame = static_cast<zwlr_screencopy_frame_v1 *>(data);
     auto self = static_cast<dmabuf_t *>(zwlr_screencopy_frame_v1_get_user_data(frame));
+
+    if (self->active_params == params) {
+      self->active_params = nullptr;
+    }
+    zwp_linux_buffer_params_v1_destroy(params);
 
     // Store for cleanup
     self->current_wl_buffer = buffer;
@@ -465,9 +515,18 @@ namespace wl {
     auto frame = static_cast<zwlr_screencopy_frame_v1 *>(data);
     auto self = static_cast<dmabuf_t *>(zwlr_screencopy_frame_v1_get_user_data(frame));
 
+    if (self->active_params == params) {
+      self->active_params = nullptr;
+    }
+    zwp_linux_buffer_params_v1_destroy(params);
+
     BOOST_LOG(error) << "Failed to create buffer from params"sv;
     self->cleanup_gbm();
+    self->get_next_frame()->destroy();
 
+    if (self->active_frame == frame) {
+      self->active_frame = nullptr;
+    }
     zwlr_screencopy_frame_v1_destroy(frame);
     self->status = REINIT;
   }
@@ -493,6 +552,9 @@ namespace wl {
 
     cleanup_gbm();
 
+    if (active_frame == frame) {
+      active_frame = nullptr;
+    }
     zwlr_screencopy_frame_v1_destroy(frame);
     status = READY;
   }
@@ -506,6 +568,9 @@ namespace wl {
     auto next_frame = get_next_frame();
     next_frame->destroy();
 
+    if (active_frame == frame) {
+      active_frame = nullptr;
+    }
     zwlr_screencopy_frame_v1_destroy(frame);
     status = REINIT;
   }

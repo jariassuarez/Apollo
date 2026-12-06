@@ -439,6 +439,10 @@ namespace confighttp {
    * @param request The HTTP request object.
    */
   void getWelcomePage(resp_https_t response, req_https_t request) {
+    if (!checkIPOrigin(response, request)) {
+      return;
+    }
+
     print_req(request);
 
     if (!config::sunshine.username.empty()) {
@@ -517,6 +521,9 @@ namespace confighttp {
    */
   bool isChildPath(fs::path const &base, fs::path const &query) {
     auto relPath = fs::relative(base, query);
+    if (relPath.empty()) {
+      return false;
+    }
     return *(relPath.begin()) != fs::path("..");
   }
 
@@ -526,6 +533,10 @@ namespace confighttp {
    * @param request The HTTP request object.
    */
   void getNodeModules(resp_https_t response, req_https_t request) {
+    if (!checkIPOrigin(response, request)) {
+      return;
+    }
+
     print_req(request);
 
     fs::path webDirPath(WEB_DIR);
@@ -541,15 +552,20 @@ namespace confighttp {
       return;
     }
 
-    if (!fs::exists(filePath)) {
+    if (!fs::exists(filePath) || !fs::is_regular_file(filePath)) {
       not_found(response, request);
       return;
     }
 
     auto relPath = fs::relative(filePath, webDirPath);
+    auto ext = relPath.extension().string();
+    if (ext.empty()) {
+      bad_request(response, request);
+      return;
+    }
     // get the mime type from the file extension mime_types map
     // remove the leading period from the extension
-    auto mimeType = mime_types.find(relPath.extension().string().substr(1));
+    auto mimeType = mime_types.find(ext.substr(1));
     if (mimeType == mime_types.end()) {
       bad_request(response, request);
       return;
@@ -1116,8 +1132,12 @@ namespace confighttp {
         }
       } else {
         auto data = SimpleWeb::Crypto::Base64::decode(input_tree.value("data", ""));
-        std::ofstream imgfile(path);
-        imgfile.write(data.data(), static_cast<int>(data.size()));
+        std::ofstream imgfile(path, std::ios::binary);
+        imgfile.write(data.data(), static_cast<std::streamsize>(data.size()));
+        if (!imgfile.good()) {
+          bad_request(response, request, "Failed to write cover");
+          return;
+        }
       }
       output_tree["status"] = true;
       output_tree["path"] = path;
@@ -1173,6 +1193,9 @@ namespace confighttp {
    * @api_examples{/api/password| POST| {"currentUsername":"admin","currentPassword":"admin","newUsername":"admin","newPassword":"admin","confirmNewPassword":"admin"}}
    */
   void savePassword(resp_https_t response, req_https_t request) {
+    if (!checkIPOrigin(response, request)) {
+      return;
+    }
     if ((!config::sunshine.username.empty() && !authenticate(response, request)) || !validateContentType(response, request, "application/json"))
       return;
     print_req(request);

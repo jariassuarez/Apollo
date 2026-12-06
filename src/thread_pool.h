@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <atomic>
 #include <thread>
 
 // local includes
@@ -24,7 +25,7 @@ namespace thread_pool_util {
     std::condition_variable _cv;
     std::mutex _lock;
 
-    bool _continue;
+    std::atomic<bool> _continue;
 
   public:
     ThreadPool():
@@ -61,6 +62,7 @@ namespace thread_pool_util {
       std::lock_guard lg(_lock);
 
       TaskPool::pushDelayed(std::move(task));
+      _cv.notify_all();
     }
 
     template<class Function, class X, class Y, class... Args>

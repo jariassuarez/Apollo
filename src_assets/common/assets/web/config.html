@@ -417,7 +417,7 @@
       },
       serialize() {
         // Validate fallback mode
-        if (this.config.fallback_mode && !this.config.fallback_mode.match(/^\d+x\d+x\d+$/)) {
+        if (this.config.fallback_mode && !this.config.fallback_mode.match(/^\d+x\d+x\d+(\.\d+)?$/)) {
           this.config.fallback_mode = fallbackDisplayModeCache;
         } else {
           fallbackDisplayModeCache = this.config.fallback_mode;

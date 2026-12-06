@@ -360,8 +360,9 @@ namespace rtsp_stream {
         socket->read();
       });
 
-      auto begin = std::max(socket->begin - 4, socket->begin);
-      auto buf_size = bytes + (begin - socket->begin);
+      auto lookback = std::min<std::size_t>(4, socket->begin - socket->msg_buf.data());
+      auto begin = socket->begin - lookback;
+      auto buf_size = bytes + lookback;
       auto end = begin + buf_size;
 
       constexpr auto needle = "\r\n\r\n"sv;
@@ -434,6 +435,13 @@ namespace rtsp_stream {
     }
 
     void handle_msg(tcp::socket &sock, launch_session_t &session, msg_t &&req) {
+      if (req->type != TYPE_REQUEST || !req->message.request.command) {
+        BOOST_LOG(warning) << "RTSP: Received non-request message"sv;
+        boost::system::error_code ec;
+        sock.shutdown(boost::asio::socket_base::shutdown_type::shutdown_both, ec);
+        return;
+      }
+
       auto func = _map_cmd_cb.find(req->message.request.command);
       if (func != std::end(_map_cmd_cb)) {
         func->second(this, sock, session, std::move(req));
@@ -499,14 +507,16 @@ namespace rtsp_stream {
       launch_event.raise(std::move(launch_session));
 
       // Arm the timer to expire this launch session if the client times out
-      raised_timer.expires_after(config::stream.ping_timeout);
-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
-        if (!ec) {
-          auto discarded = launch_event.pop(0s);
-          if (discarded) {
-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
+      asio::post(io_context, [this]() {
+        raised_timer.expires_after(config::stream.ping_timeout);
+        raised_timer.async_wait([this](const boost::system::error_code &ec) {
+          if (!ec) {
+            auto discarded = launch_event.pop(0s);
+            if (discarded) {
+              BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
+            }
           }
-        }
+        });
       });
     }
 
@@ -522,7 +532,9 @@ namespace rtsp_stream {
         if (launch_session->id != launch_session_id) {
           BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
         } else {
-          raised_timer.cancel();
+          asio::post(io_context, [this]() {
+            raised_timer.cancel();
+          });
           launch_event.pop();
         }
       }
@@ -795,7 +807,13 @@ namespace rtsp_stream {
     uint32_t encryption_flags_requested = SS_ENC_CONTROL_V2;
 
     // Determine the encryption desired for this remote endpoint
-    auto encryption_mode = net::encryption_mode_for_address(sock.remote_endpoint().address());
+    boost::system::error_code ec;
+    auto remote_ep = sock.remote_endpoint(ec);
+    if (ec) {
+      BOOST_LOG(warning) << "RTSP DESCRIBE: Couldn't get remote endpoint: "sv << ec.message();
+      return;
+    }
+    auto encryption_mode = net::encryption_mode_for_address(remote_ep.address());
     if (encryption_mode != config::ENCRYPTION_MODE_NEVER) {
       // Advertise support for video encryption if it's not disabled
       encryption_flags_supported |= SS_ENC_VIDEO;
@@ -842,7 +860,7 @@ namespace rtsp_stream {
        */
       if (x == audio::SURROUND51 || x == audio::SURROUND71) {
         std::copy_n(mapping_p, stream_config.channelCount, mapping);
-        std::rotate(mapping + 3, mapping + 4, mapping + audio::MAX_STREAM_CONFIG);
+        std::rotate(mapping + 3, mapping + 4, mapping + stream_config.channelCount);
 
         mapping_p = mapping;
       }
@@ -873,7 +891,12 @@ namespace rtsp_stream {
     seqn.content = const_cast<char *>(seqn_str.c_str());
 
     std::string_view target {req->message.request.target};
-    auto begin = std::find(std::begin(target), std::end(target), '=') + 1;
+    auto eq_it = std::find(std::begin(target), std::end(target), '=');
+    if (eq_it == std::end(target)) {
+      respond(sock, session, &seqn, 400, "BAD REQUEST", req->sequenceNumber, {});
+      return;
+    }
+    auto begin = eq_it + 1;
     auto end = std::find(begin, std::end(target), '/');
     std::string_view type {begin, (size_t) std::distance(begin, end)};
 
@@ -959,11 +982,14 @@ namespace rtsp_stream {
         client = line.substr(2);
       } else if (type == "a=") {
         auto pos = line.find(':');
+        if (pos == std::string_view::npos || pos < 2) {
+          continue;
+        }
 
         auto name = line.substr(2, pos - 2);
         auto val = line.substr(pos + 1);
 
-        if (val[val.size() - 1] == ' ') {
+        if (!val.empty() && val.back() == ' ') {
           val = val.substr(0, val.size() - 1);
         }
         args.emplace(name, val);
@@ -1023,6 +1049,15 @@ namespace rtsp_stream {
       config.monitor.chromaSamplingType = util::from_view(args.at("x-ss-video[0].chromaSamplingType"sv));
       config.monitor.enableIntraRefresh = util::from_view(args.at("x-ss-video[0].intraRefresh"sv));
 
+      constexpr int min_packetsize = static_cast<int>(sizeof(RTP_PACKET) + 4 + sizeof(NV_VIDEO_PACKET)) - MAX_RTP_HEADER_SIZE;
+      if (config.packetsize <= min_packetsize || config.packetsize <= static_cast<int>(sizeof(NV_VIDEO_PACKET)) || config.monitor.framerate <= 0 || session.fps <= 0) {
+        BOOST_LOG(warning) << "RTSP ANNOUNCE: Invalid client parameters (packetsize="sv << config.packetsize
+                           << ", framerate="sv << config.monitor.framerate
+                           << ", session.fps="sv << session.fps << ')';
+        respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
+        return;
+      }
+
       if (config::video.limit_framerate) {
         config.monitor.encodingFramerate = session.fps;
       } else {
@@ -1031,6 +1066,12 @@ namespace rtsp_stream {
         } else {
           config.monitor.encodingFramerate = config.monitor.framerate * 1000;
         }
+      }
+
+      if (config.monitor.encodingFramerate <= 0) {
+        BOOST_LOG(warning) << "RTSP ANNOUNCE: Invalid encodingFramerate="sv << config.monitor.encodingFramerate;
+        respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
+        return;
       }
 
       // When fractional refresh rate requested from client side, it should be well above 1000fps
@@ -1088,7 +1129,7 @@ namespace rtsp_stream {
       // Coupled streams
       std::uint8_t m = session.surround_params[2] - '0';
       auto valid = false;
-      if ((c == 6 || c == 8) && c == config.audio.channels && n + m == c && session.surround_params.length() == c + 3) {
+      if ((c == 6 || c == 8) && c == config.audio.channels && n > 0 && m <= n && n + m == c && session.surround_params.length() == c + 3) {
         config.audio.customStreamParams.channelCount = c;
         config.audio.customStreamParams.streams = n;
         config.audio.customStreamParams.coupledStreams = m;
@@ -1147,7 +1188,13 @@ namespace rtsp_stream {
     }
 
     // Check that any required encryption is enabled
-    auto encryption_mode = net::encryption_mode_for_address(sock.remote_endpoint().address());
+    boost::system::error_code ec;
+    auto remote_ep = sock.remote_endpoint(ec);
+    if (ec) {
+      BOOST_LOG(warning) << "RTSP ANNOUNCE: Couldn't get remote endpoint: "sv << ec.message();
+      return;
+    }
+    auto encryption_mode = net::encryption_mode_for_address(remote_ep.address());
     if (encryption_mode == config::ENCRYPTION_MODE_MANDATORY &&
         (config.encryptionFlagsEnabled & (SS_ENC_VIDEO | SS_ENC_AUDIO)) != (SS_ENC_VIDEO | SS_ENC_AUDIO)) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
@@ -1159,7 +1206,7 @@ namespace rtsp_stream {
     auto stream_session = stream::session::alloc(config, session);
     server->insert(stream_session);
 
-    if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {
+    if (stream::session::start(*stream_session, remote_ep.address().to_string())) {
       BOOST_LOG(error) << "Failed to start a streaming session"sv;
 
       server->remove(stream_session);

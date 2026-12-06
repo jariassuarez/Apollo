@@ -75,7 +75,7 @@ namespace cuda {
 
   class tex_t {
   public:
-    static std::optional<tex_t> make(int height, int pitch);
+    static std::optional<tex_t> make(int height, int width);
 
     tex_t();
     tex_t(tex_t &&);

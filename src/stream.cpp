@@ -359,8 +359,6 @@ namespace stream {
 
     std::chrono::steady_clock::time_point pingTimeout;
 
-    safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;
-
     boost::asio::ip::address localAddress;
 
     struct {
@@ -422,7 +420,11 @@ namespace stream {
     safe::mail_raw_t::event_t<bool> shutdown_event;
     safe::signal_t controlEnd;
 
+    std::atomic<bool> graceful_stop {false};
     std::atomic<session::state_e> state;
+
+    // Must be declared last so broadcast threads are joined before session members are destroyed
+    safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;
   };
 
   /**
@@ -592,6 +594,11 @@ namespace stream {
         case ENET_EVENT_TYPE_RECEIVE:
           {
             net::packet_t packet {event.packet};
+
+            if (packet->dataLength < sizeof(std::uint16_t)) {
+              BOOST_LOG(warning) << "Control: Runt packet"sv;
+              break;
+            }
 
             auto type = *(std::uint16_t *) packet->data;
             std::string_view payload {(char *) packet->data + sizeof(type), packet->dataLength - sizeof(type)};
@@ -941,6 +948,11 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_LOSS_STATS], [&](session_t *session, const std::string_view &payload) {
+      if (payload.size() < 4 * sizeof(int32_t)) {
+        BOOST_LOG(warning) << "Control: Runt IDX_LOSS_STATS packet"sv;
+        return;
+      }
+
       int32_t *stats = (int32_t *) payload.data();
       auto count = stats[0];
       std::chrono::milliseconds t {stats[1]};
@@ -963,6 +975,11 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_INVALIDATE_REF_FRAMES], [&](session_t *session, const std::string_view &payload) {
+      if (payload.size() < 2 * sizeof(std::int64_t)) {
+        BOOST_LOG(warning) << "Control: Runt IDX_INVALIDATE_REF_FRAMES packet"sv;
+        return;
+      }
+
       auto frames = (std::int64_t *) payload.data();
       auto firstFrame = frames[0];
       auto lastFrame = frames[1];
@@ -978,7 +995,16 @@ namespace stream {
     server->map(packetTypes[IDX_INPUT_DATA], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_INPUT_DATA]"sv;
 
+      if (payload.size() < sizeof(int32_t)) {
+        BOOST_LOG(warning) << "Control: Runt IDX_INPUT_DATA packet"sv;
+        return;
+      }
+
       auto tagged_cipher_length = util::endian::big(*(int32_t *) payload.data());
+      if (tagged_cipher_length < 0 || static_cast<size_t>(tagged_cipher_length) > payload.size() - sizeof(tagged_cipher_length)) {
+        BOOST_LOG(warning) << "Control: Invalid IDX_INPUT_DATA length"sv;
+        return;
+      }
       std::string_view tagged_cipher {payload.data() + sizeof(tagged_cipher_length), (size_t) tagged_cipher_length};
 
       std::vector<uint8_t> plaintext;
@@ -994,7 +1020,7 @@ namespace stream {
         return;
       }
 
-      if (tagged_cipher_length >= 16 + iv.size()) {
+      if (static_cast<size_t>(tagged_cipher_length) >= 16 + iv.size()) {
         std::copy(payload.end() - 16, payload.end(), std::begin(iv));
       }
 
@@ -1009,13 +1035,18 @@ namespace stream {
         return;
       }
 
+      if (payload.size() < sizeof(uint8_t)) {
+        BOOST_LOG(warning) << "Control: Runt IDX_EXEC_SERVER_CMD packet"sv;
+        return;
+      }
+
       uint8_t cmdIndex = *(uint8_t*)payload.data();
 
       if (cmdIndex < config::sunshine.server_cmds.size()) {
-        const auto& cmd = config::sunshine.server_cmds[cmdIndex];
+        const auto cmd = config::sunshine.server_cmds[cmdIndex];
         BOOST_LOG(info) << "Executing server command: " << cmd.cmd_name;
 
-        auto exec_thread = std::thread([&cmd]{
+        auto exec_thread = std::thread([cmd]{
           std::error_code ec;
           auto env = proc::proc.get_env();
           boost::filesystem::path working_dir = proc::find_working_directory(cmd.cmd_val, env);
@@ -1055,7 +1086,13 @@ namespace stream {
     server->map(packetTypes[IDX_ENCRYPTED], [server](session_t *session, const std::string_view &payload) {
       BOOST_LOG(verbose) << "type [IDX_ENCRYPTED]"sv;
 
-      auto header = (control_encrypted_p) (payload.data() - 2);
+      constexpr auto header_tail_size = sizeof(control_encrypted_t) - sizeof(std::uint16_t);
+      if (payload.size() < header_tail_size) {
+        BOOST_LOG(warning) << "Control: Runt encrypted packet"sv;
+        return;
+      }
+
+      auto header = (control_encrypted_p) (payload.data() - sizeof(std::uint16_t));
 
       auto length = util::endian::little(header->length);
       auto seq = util::endian::little(header->seq);
@@ -1066,6 +1103,10 @@ namespace stream {
       }
 
       auto tagged_cipher_length = length - 4;
+      if (tagged_cipher_length > payload.size() - header_tail_size) {
+        BOOST_LOG(warning) << "Control: Truncated encrypted packet"sv;
+        return;
+      }
       std::string_view tagged_cipher {(char *) header->payload(), (size_t) tagged_cipher_length};
 
       auto &cipher = session->control.cipher;
@@ -1097,6 +1138,11 @@ namespace stream {
         BOOST_LOG(error) << "Failed to verify tag"sv;
 
         session::stop(*session);
+        return;
+      }
+
+      if (plaintext.size() < 4) {
+        BOOST_LOG(warning) << "Control: Runt decrypted packet"sv;
         return;
       }
 
@@ -1155,6 +1201,27 @@ namespace stream {
               {
                 auto ptslg = server->_peer_to_session.lock();
                 server->_peer_to_session->erase(session->control.peer);
+              }
+
+              if (session->graceful_stop.load(std::memory_order_acquire)) {
+                // reason: graceful termination
+                std::uint32_t reason = 0x80030023;
+
+                control_terminate_t plaintext;
+                plaintext.header.type = packetTypes[IDX_TERMINATION];
+                plaintext.header.payloadLength = sizeof(plaintext.ec);
+                plaintext.ec = util::endian::big<uint32_t>(reason);
+
+                std::array<std::uint8_t,
+                  sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+                  encrypted_payload;
+                auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+
+                if (server->send(payload, session->control.peer)) {
+                  TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
+                  BOOST_LOG(warning) << "Couldn't send termination code to ["sv << addr << ':' << port << ']';
+                }
+                server->flush();
               }
 
               enet_peer_disconnect_now(session->control.peer, 0);
@@ -1243,7 +1310,7 @@ namespace stream {
 
     auto &io = ctx.io_context;
 
-    udp::endpoint peer;
+    udp::endpoint peer[2];
 
     std::array<char, 2048> buf[2];
     std::function<void(const boost::system::error_code, size_t)> recv_func[2];
@@ -1275,11 +1342,11 @@ namespace stream {
     auto recv_func_init = [&](udp::socket &sock, int buf_elem, std::map<av_session_id_t, message_queue_t> &peer_to_session) {
       recv_func[buf_elem] = [&, buf_elem](const boost::system::error_code &ec, size_t bytes) {
         auto fg = util::fail_guard([&]() {
-          sock.async_receive_from(asio::buffer(buf[buf_elem]), peer, 0, recv_func[buf_elem]);
+          sock.async_receive_from(asio::buffer(buf[buf_elem]), peer[buf_elem], 0, recv_func[buf_elem]);
         });
 
         auto type_str = buf_elem ? "AUDIO"sv : "VIDEO"sv;
-        BOOST_LOG(verbose) << "Recv: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
+        BOOST_LOG(verbose) << "Recv: "sv << peer[buf_elem].address().to_string() << ':' << peer[buf_elem].port() << " :: " << type_str;
 
         populate_peer_to_session();
 
@@ -1295,10 +1362,10 @@ namespace stream {
 
         if (bytes == 4) {
           // For legacy PING packets, find the matching session by address.
-          auto it = peer_to_session.find(peer.address());
+          auto it = peer_to_session.find(peer[buf_elem].address());
           if (it != std::end(peer_to_session)) {
-            BOOST_LOG(debug) << "RAISE: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
-            it->second->raise(peer, std::string {buf[buf_elem].data(), bytes});
+            BOOST_LOG(debug) << "RAISE: "sv << peer[buf_elem].address().to_string() << ':' << peer[buf_elem].port() << " :: " << type_str;
+            it->second->raise(peer[buf_elem], std::string {buf[buf_elem].data(), bytes});
           }
         } else if (bytes >= sizeof(SS_PING)) {
           auto ping = (PSS_PING) buf[buf_elem].data();
@@ -1306,8 +1373,8 @@ namespace stream {
           // For new PING packets that include a client identifier, search by payload.
           auto it = peer_to_session.find(std::string {ping->payload, sizeof(ping->payload)});
           if (it != std::end(peer_to_session)) {
-            BOOST_LOG(debug) << "RAISE: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
-            it->second->raise(peer, std::string {buf[buf_elem].data(), bytes});
+            BOOST_LOG(debug) << "RAISE: "sv << peer[buf_elem].address().to_string() << ':' << peer[buf_elem].port() << " :: " << type_str;
+            it->second->raise(peer[buf_elem], std::string {buf[buf_elem].data(), bytes});
           }
         }
       };
@@ -1316,8 +1383,8 @@ namespace stream {
     recv_func_init(video_sock, 0, peer_to_video_session);
     recv_func_init(audio_sock, 1, peer_to_audio_session);
 
-    video_sock.async_receive_from(asio::buffer(buf[0]), peer, 0, recv_func[0]);
-    audio_sock.async_receive_from(asio::buffer(buf[1]), peer, 0, recv_func[1]);
+    video_sock.async_receive_from(asio::buffer(buf[0]), peer[0], 0, recv_func[0]);
+    audio_sock.async_receive_from(asio::buffer(buf[1]), peer[1], 0, recv_func[1]);
 
     while (!broadcast_shutdown_event->peek()) {
       io.run();
@@ -1366,13 +1433,19 @@ namespace stream {
       // must avoid matching replacements against the frame header or any other non-video
       // part of the payload.
       if (packet->is_idr() && packet->replacements) {
-        for (auto &replacement : *packet->replacements) {
-          auto frame_old = replacement.old;
-          auto frame_new = replacement._new;
+        for (const auto &replacement : *packet->replacements) {
+          std::string_view frame_old = replacement.old;
+          std::string_view frame_new = replacement._new;
 
           payload_with_replacements = replace(payload, frame_old, frame_new);
           payload = {(char *) payload_with_replacements.data(), payload_with_replacements.size()};
         }
+      }
+
+      if (session->config.packetsize <= static_cast<int>(sizeof(NV_VIDEO_PACKET)) ||
+          session->config.packetsize + MAX_RTP_HEADER_SIZE <= static_cast<int>(sizeof(video_packet_raw_t))) {
+        BOOST_LOG(error) << "Invalid video packet size: "sv << session->config.packetsize;
+        continue;
       }
 
       video_short_frame_header_t frame_header = {};
@@ -1991,35 +2064,14 @@ namespace stream {
 
     void graceful_stop(session_t& session) {
       while_starting_do_nothing(session.state);
+      session.graceful_stop.store(true, std::memory_order_release);
       auto expected = state_e::RUNNING;
       auto already_stopping = !session.state.compare_exchange_strong(expected, state_e::STOPPING);
       if (already_stopping) {
         return;
       }
 
-      // reason: graceful termination
-      std::uint32_t reason = 0x80030023;
-
-      control_terminate_t plaintext;
-      plaintext.header.type = packetTypes[IDX_TERMINATION];
-      plaintext.header.payloadLength = sizeof(plaintext.ec);
-      plaintext.ec = util::endian::big<uint32_t>(reason);
-
-      // We may not have gotten far enough to have an ENet connection yet
-      if (session.control.peer) {
-        std::array<std::uint8_t,
-          sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
-          encrypted_payload;
-        auto payload = stream::encode_control(&session, util::view(plaintext), encrypted_payload);
-
-        if (send(session, payload)) {
-          TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session.control.peer->address.address));
-          BOOST_LOG(warning) << "Couldn't send termination code to ["sv << addr << ':' << port << ']';
-        }
-      }
-
       session.shutdown_event->raise(true);
-      session.controlEnd.raise(true);
     }
 
     void join(session_t &session) {

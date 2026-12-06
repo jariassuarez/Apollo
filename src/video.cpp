@@ -380,7 +380,7 @@ namespace video {
     avcodec_ctx_t avcodec_ctx;
     std::unique_ptr<platf::avcodec_encode_device_t> device;
 
-    std::vector<packet_raw_t::replace_t> replacements;
+    std::shared_ptr<const std::vector<packet_raw_t::replace_t>> replacements;
 
     cbs::nal_t sps;
     cbs::nal_t vps;
@@ -1370,6 +1370,10 @@ namespace video {
               std::this_thread::sleep_for(20ms);
             }
 
+            if (capture_ctxs.empty()) {
+              return;
+            }
+
             while (capture_ctx_queue->running()) {
               // Release the display before reenumerating displays, since some capture backends
               // only support a single display session per device/application.
@@ -1449,6 +1453,7 @@ namespace video {
       }
 
       if (session.inject) {
+        auto reps = std::make_shared<std::vector<packet_raw_t::replace_t>>();
         if (session.inject == 1) {
           auto h264 = cbs::make_sps_h264(ctx.get(), av_packet);
 
@@ -1459,7 +1464,7 @@ namespace video {
           sps = std::move(hevc.sps);
           vps = std::move(hevc.vps);
 
-          session.replacements.emplace_back(
+          reps->emplace_back(
             std::string_view((char *) std::begin(vps.old), vps.old.size()),
             std::string_view((char *) std::begin(vps._new), vps._new.size())
           );
@@ -1467,17 +1472,19 @@ namespace video {
 
         session.inject = 0;
 
-        session.replacements.emplace_back(
+        reps->emplace_back(
           std::string_view((char *) std::begin(sps.old), sps.old.size()),
           std::string_view((char *) std::begin(sps._new), sps._new.size())
         );
+
+        session.replacements = std::move(reps);
       }
 
       if (av_packet && av_packet->pts == frame_nr) {
         packet->frame_timestamp = frame_timestamp;
       }
 
-      packet->replacements = &session.replacements;
+      packet->replacements = session.replacements;
       packet->channel_data = channel_data;
       packets->raise(std::move(packet));
     }
@@ -1702,6 +1709,9 @@ namespace video {
       ctx->thread_count = ctx->slices;
 
       AVDictionary *options {nullptr};
+      auto options_fg = util::fail_guard([&options]() {
+        av_dict_free(&options);
+      });
       auto handle_option = [&options, &config](const encoder_t::option_t &option) {
         std::visit(
           util::overloaded {
@@ -1774,9 +1784,9 @@ namespace video {
           // because libx264 can severely degrade quality if the buffer is too small.
           // libx265 encounters this issue more frequently, so always scale the
           // buffer by 1.5x for software HEVC encoding.
-          ctx->rc_buffer_size = bitrate / ((config.framerate * 10) / 15);
+          ctx->rc_buffer_size = bitrate / std::max(1, (config.framerate * 10) / 15);
         } else {
-          ctx->rc_buffer_size = bitrate / config.framerate;
+          ctx->rc_buffer_size = bitrate / std::max(1, config.framerate);
 
 #ifndef __APPLE__
           if (encoder.name == "nvenc" && config::video.nv_legacy.vbv_percentage_increase > 0) {
@@ -1943,7 +1953,7 @@ namespace video {
     // set max frame time based on client-requested target framerate.
     double minimum_fps_target = (config::video.minimum_fps_target > 0.0) ? config::video.minimum_fps_target * 1000 : std::max(config.encodingFramerate / 5, 10000);
     auto max_frametime = std::chrono::nanoseconds(1000ms) * 1000 / minimum_fps_target;
-    auto encode_frame_threshold = std::chrono::nanoseconds(1000ms) * 1000 / config.encodingFramerate;
+    auto encode_frame_threshold = std::chrono::nanoseconds(1000ms) * 1000 / std::max(1, config.encodingFramerate);
     auto frame_variation_threshold = encode_frame_threshold / 4;
     auto min_frame_diff = encode_frame_threshold - frame_variation_threshold;
     BOOST_LOG(info) << "Minimum FPS target set to ~"sv << (minimum_fps_target / 2000) << "fps ("sv << max_frametime * 2 << ")"sv;

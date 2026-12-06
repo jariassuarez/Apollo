@@ -22,10 +22,11 @@
   NSMutableArray *result = [NSMutableArray array];
 
   for (uint32_t i = 0; i < count; i++) {
+    NSString *displayName = [self getDisplayName:displays[i]] ?: [NSString stringWithFormat:@"%u", displays[i]];
     [result addObject:@{
       @"id": [NSNumber numberWithUnsignedInt:displays[i]],
       @"name": [NSString stringWithFormat:@"%d", displays[i]],
-      @"displayName": [self getDisplayName:displays[i]],
+      @"displayName": displayName,
     }];
   }
 
@@ -43,8 +44,15 @@
 
 - (id)initWithDisplay:(CGDirectDisplayID)displayID frameRate:(int)frameRate {
   self = [super init];
+  if (self == nil) {
+    return nil;
+  }
 
   CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displayID);
+  if (mode == NULL) {
+    [self release];
+    return nil;
+  }
 
   self.displayID = displayID;
   self.pixelFormat = kCVPixelFormatType_32BGRA;
@@ -63,8 +71,10 @@
 
   if ([self.session canAddInput:screenInput]) {
     [self.session addInput:screenInput];
+    [screenInput release];
   } else {
     [screenInput release];
+    [self release];
     return nil;
   }
 
@@ -74,10 +84,11 @@
 }
 
 - (void)dealloc {
+  [self.session stopRunning];
+  [self.session release];
   [self.videoOutputs release];
   [self.captureCallbacks release];
   [self.captureSignals release];
-  [self.session stopRunning];
   [super dealloc];
 }
 
@@ -87,57 +98,77 @@
 }
 
 - (dispatch_semaphore_t)capture:(FrameCallbackBlock)frameCallback {
+  AVCaptureVideoDataOutput *videoOutput = [[AVCaptureVideoDataOutput alloc] init];
+
+  [videoOutput setVideoSettings:@{
+    (NSString *) kCVPixelBufferPixelFormatTypeKey: [NSNumber numberWithUnsignedInt:self.pixelFormat],
+    (NSString *) kCVPixelBufferWidthKey: [NSNumber numberWithInt:self.frameWidth],
+    (NSString *) kCVPixelBufferHeightKey: [NSNumber numberWithInt:self.frameHeight],
+    (NSString *) AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
+  }];
+
+  dispatch_queue_attr_t qos = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, DISPATCH_QUEUE_PRIORITY_HIGH);
+  dispatch_queue_t recordingQueue = dispatch_queue_create("videoCaptureQueue", qos);
+  [videoOutput setSampleBufferDelegate:self queue:recordingQueue];
+  dispatch_release(recordingQueue);
+
+  [self.session stopRunning];
+
+  if ([self.session canAddOutput:videoOutput]) {
+    [self.session addOutput:videoOutput];
+  } else {
+    [videoOutput release];
+    return nil;
+  }
+
+  AVCaptureConnection *videoConnection = [videoOutput connectionWithMediaType:AVMediaTypeVideo];
+  dispatch_semaphore_t signal = dispatch_semaphore_create(0);
+
   @synchronized(self) {
-    AVCaptureVideoDataOutput *videoOutput = [[AVCaptureVideoDataOutput alloc] init];
-
-    [videoOutput setVideoSettings:@{
-      (NSString *) kCVPixelBufferPixelFormatTypeKey: [NSNumber numberWithUnsignedInt:self.pixelFormat],
-      (NSString *) kCVPixelBufferWidthKey: [NSNumber numberWithInt:self.frameWidth],
-      (NSString *) kCVPixelBufferHeightKey: [NSNumber numberWithInt:self.frameHeight],
-      (NSString *) AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
-    }];
-
-    dispatch_queue_attr_t qos = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, DISPATCH_QUEUE_PRIORITY_HIGH);
-    dispatch_queue_t recordingQueue = dispatch_queue_create("videoCaptureQueue", qos);
-    [videoOutput setSampleBufferDelegate:self queue:recordingQueue];
-
-    [self.session stopRunning];
-
-    if ([self.session canAddOutput:videoOutput]) {
-      [self.session addOutput:videoOutput];
-    } else {
-      [videoOutput release];
-      return nil;
-    }
-
-    AVCaptureConnection *videoConnection = [videoOutput connectionWithMediaType:AVMediaTypeVideo];
-    dispatch_semaphore_t signal = dispatch_semaphore_create(0);
-
     [self.videoOutputs setObject:videoOutput forKey:videoConnection];
     [self.captureCallbacks setObject:frameCallback forKey:videoConnection];
     [self.captureSignals setObject:signal forKey:videoConnection];
-
-    [self.session startRunning];
-
-    return signal;
   }
+  [videoOutput release];
+
+  [self.session startRunning];
+
+  return signal;
 }
 
 - (void)captureOutput:(AVCaptureOutput *)captureOutput
   didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
          fromConnection:(AVCaptureConnection *)connection {
-  FrameCallbackBlock callback = [self.captureCallbacks objectForKey:connection];
+  FrameCallbackBlock callback = nil;
+  @synchronized(self) {
+    callback = [self.captureCallbacks objectForKey:connection];
+  }
 
   if (callback != nil) {
     if (!callback(sampleBuffer)) {
+      AVCaptureVideoDataOutput *output = nil;
+      dispatch_semaphore_t signal = NULL;
+
       @synchronized(self) {
-        [self.session stopRunning];
         [self.captureCallbacks removeObjectForKey:connection];
-        [self.session removeOutput:[self.videoOutputs objectForKey:connection]];
+        output = [[self.videoOutputs objectForKey:connection] retain];
         [self.videoOutputs removeObjectForKey:connection];
-        dispatch_semaphore_signal([self.captureSignals objectForKey:connection]);
-        [self.captureSignals removeObjectForKey:connection];
-        [self.session startRunning];
+        signal = [self.captureSignals objectForKey:connection];
+        if (signal != NULL) {
+          dispatch_retain(signal);
+          [self.captureSignals removeObjectForKey:connection];
+        }
+      }
+
+      if (output != nil) {
+        [output setSampleBufferDelegate:nil queue:NULL];
+        [self.session removeOutput:output];
+        [output release];
+      }
+
+      if (signal != NULL) {
+        dispatch_semaphore_signal(signal);
+        dispatch_release(signal);
       }
     }
   }

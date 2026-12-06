@@ -146,14 +146,13 @@ namespace crypto {
 
   private:
     std::vector<std::pair<p_named_cert_t, x509_store_t>> _certs;
-    x509_store_ctx_t _cert_ctx;
   };
 
   namespace cipher {
     constexpr std::size_t tag_size = 16;
 
     constexpr std::size_t round_to_pkcs7_padded(std::size_t size) {
-      return ((size + 15) / 16) * 16;
+      return ((size / 16) + 1) * 16;
     }
 
     class cipher_t {

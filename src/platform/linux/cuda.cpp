@@ -156,7 +156,7 @@ namespace cuda {
     void apply_colorspace() override {
       sws.apply_colorspace(colorspace);
 
-      auto tex = tex_t::make(height, width * 4);
+      auto tex = tex_t::make(height, width);
       if (!tex) {
         return;
       }
@@ -207,7 +207,7 @@ namespace cuda {
         return -1;
       }
 
-      auto tex_opt = tex_t::make(height, width * 4);
+      auto tex_opt = tex_t::make(height, width);
       if (!tex_opt) {
         return -1;
       }
@@ -406,6 +406,9 @@ namespace cuda {
       // Map the GL textures to read for CUDA
       CUgraphicsResource resources[2] = {y_res.get(), uv_res.get()};
       CU_CHECK(cdf->cuGraphicsMapResources(2, resources, stream.get()), "Couldn't map GL textures in CUDA");
+      auto unmap_fg = util::fail_guard([&]() {
+        CU_CHECK_IGNORE(cdf->cuGraphicsUnmapResources(2, resources, stream.get()), "Couldn't unmap GL textures from CUDA");
+      });
 
       // Copy from the GL textures to the target CUDA frame
       for (int i = 0; i < 2; i++) {
@@ -423,6 +426,7 @@ namespace cuda {
       }
 
       // Unmap the textures to allow modification from GL again
+      unmap_fg.disable();
       CU_CHECK(cdf->cuGraphicsUnmapResources(2, resources, stream.get()), "Couldn't unmap GL textures from CUDA");
       return 0;
     }
@@ -550,17 +554,26 @@ namespace cuda {
 
     class ctx_t {
     public:
-      ctx_t(NVFBC_SESSION_HANDLE handle) {
+      ctx_t(NVFBC_SESSION_HANDLE handle):
+          handle {handle} {
         NVFBC_BIND_CONTEXT_PARAMS params {NVFBC_BIND_CONTEXT_PARAMS_VER};
 
         if (func.nvFBCBindContext(handle, &params)) {
           BOOST_LOG(error) << "Couldn't bind NvFBC context to current thread: " << func.nvFBCGetLastErrorStr(handle);
+        } else {
+          bound = true;
         }
+      }
 
-        this->handle = handle;
+      void invalidate() {
+        bound = false;
       }
 
       ~ctx_t() {
+        if (!bound) {
+          return;
+        }
+
         NVFBC_RELEASE_CONTEXT_PARAMS params {NVFBC_RELEASE_CONTEXT_PARAMS_VER};
         if (func.nvFBCReleaseContext(handle, &params)) {
           BOOST_LOG(error) << "Couldn't release NvFBC context from current thread: " << func.nvFBCGetLastErrorStr(handle);
@@ -568,6 +581,7 @@ namespace cuda {
       }
 
       NVFBC_SESSION_HANDLE handle;
+      bool bound {false};
     };
 
     class handle_t {
@@ -682,6 +696,8 @@ namespace cuda {
         ctx_t ctx {handle};
         if (func.nvFBCDestroyHandle(handle, &params)) {
           BOOST_LOG(error) << "Couldn't destroy session handle: "sv << func.nvFBCGetLastErrorStr(handle);
+        } else {
+          ctx.invalidate();
         }
 
         handle_flags[SESSION_HANDLE] = false;
@@ -774,10 +790,10 @@ namespace cuda {
         // Force display_t::capture to initialize handle_t::capture
         cursor_visible = !*cursor;
 
-        ctx_t ctx {handle.handle};
         auto fg = util::fail_guard([&]() {
           handle.reset();
         });
+        ctx_t ctx {handle.handle};
 
         sleep_overshoot_logger.reset();
 
@@ -942,7 +958,7 @@ namespace cuda {
         img->pixel_pitch = 4;
         img->row_pitch = img->width * img->pixel_pitch;
 
-        auto tex_opt = tex_t::make(height, width * img->pixel_pitch);
+        auto tex_opt = tex_t::make(height, width);
         if (!tex_opt) {
           return nullptr;
         }

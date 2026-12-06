@@ -117,6 +117,8 @@ namespace safe {
     }
 
     bool peek() {
+      std::lock_guard lg {_lock};
+
       return _continue && (bool) _status;
     }
 
@@ -229,6 +231,8 @@ namespace safe {
     }
 
     void reset() {
+      std::lock_guard lg {_lock};
+
       _status = status_t {};
       _rang = false;
     }
@@ -276,6 +280,8 @@ namespace safe {
     }
 
     bool peek() {
+      std::lock_guard lg {_lock};
+
       return _continue && !_queue.empty();
     }
 
@@ -382,15 +388,21 @@ namespace safe {
 
       ptr_t &operator=(const ptr_t &ptr) noexcept {
         if (!ptr.owner) {
-          release();
+          if (owner) {
+            release();
+          }
 
           return *this;
         }
 
-        return *this = std::move(*ptr.owner->ref());
+        return *this = ptr.owner->ref();
       }
 
       ptr_t &operator=(ptr_t &&ptr) noexcept {
+        if (this == &ptr) {
+          return *this;
+        }
+
         if (owner) {
           release();
         }
@@ -440,8 +452,9 @@ namespace safe {
       std::lock_guard lg {_lock};
 
       if (!_count) {
-        new (_object_buf.data()) element_type;
-        if (_construct(*reinterpret_cast<element_type *>(_object_buf.data()))) {
+        auto *obj = new (_object_buf.data()) element_type;
+        if (_construct(*obj)) {
+          obj->~element_type();
           return ptr_t {nullptr};
         }
       }
@@ -455,9 +468,9 @@ namespace safe {
     construct_f _construct;
     destruct_f _destruct;
 
-    std::array<std::uint8_t, sizeof(element_type)> _object_buf;
+    alignas(element_type) std::array<std::uint8_t, sizeof(element_type)> _object_buf;
 
-    std::uint32_t _count;
+    std::uint32_t _count {0};
     std::mutex _lock;
   };
 
@@ -511,7 +524,12 @@ namespace safe {
 
       auto it = id_to_post.find(id);
       if (it != std::end(id_to_post)) {
-        return lock<event_t<T>>(it->second);
+        if (auto post = lock<event_t<T>>(it->second)) {
+          return post;
+        }
+        auto post = std::make_shared<typename event_t<T>::element_type>(shared_from_this());
+        it->second = post;
+        return post;
       }
 
       auto post = std::make_shared<typename event_t<T>::element_type>(shared_from_this());
@@ -526,7 +544,12 @@ namespace safe {
 
       auto it = id_to_post.find(id);
       if (it != std::end(id_to_post)) {
-        return lock<queue_t<T>>(it->second);
+        if (auto post = lock<queue_t<T>>(it->second)) {
+          return post;
+        }
+        auto post = std::make_shared<typename queue_t<T>::element_type>(shared_from_this(), 32);
+        it->second = post;
+        return post;
       }
 
       auto post = std::make_shared<typename queue_t<T>::element_type>(shared_from_this(), 32);

@@ -98,7 +98,6 @@
           method: 'POST',
           body: JSON.stringify(this.passwordData),
         }).then((res) => {
-          this.loading = false;
           if (res.status === 200) {
             this.success = true;
             if (this.savePassword) {
@@ -121,6 +120,8 @@
           }
         }).catch((e) => {
           this.error = `Login failed: ${e.message}`;
+        }).finally(() => {
+          this.loading = false;
         });
       },
     },

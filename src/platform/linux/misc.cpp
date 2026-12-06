@@ -11,6 +11,8 @@
 // standard includes
 #include <fstream>
 #include <iostream>
+#include <mutex>
+#include <unordered_map>
 
 // platform includes
 #include <arpa/inet.h>
@@ -129,7 +131,11 @@ namespace platf {
       // Get the home directory
       if ((homedir = getenv("HOME")) == nullptr || strlen(homedir) == 0) {
         // If HOME is empty or not set, use the current user's home directory
-        homedir = getpwuid(geteuid())->pw_dir;
+        if (auto *pw = getpwuid(geteuid()); pw && pw->pw_dir) {
+          homedir = pw->pw_dir;
+        } else {
+          homedir = "/tmp";
+        }
       }
 
       // May be set if running under a systemd service with the ConfigurationDirectory= option set.
@@ -251,7 +257,7 @@ std::string get_local_ip_for_gateway() {
   struct rtattr *rtAttr;
   int len = 0;
 
-  memset(nlMsg, 0, sizeof(struct nlmsghdr));
+  memset(buffer, 0, sizeof(buffer));
   nlMsg->nlmsg_len = NLMSG_LENGTH(sizeof(struct rtmsg));
   nlMsg->nlmsg_type = RTM_GETROUTE;
   nlMsg->nlmsg_flags = NLM_F_DUMP | NLM_F_REQUEST;
@@ -267,9 +273,10 @@ std::string get_local_ip_for_gateway() {
   std::string local_ip;
   bool found = false;
 
-  while ((len = recv(fd, nlMsg, sizeof(buffer), 0)) > 0) {
+  while ((len = recv(fd, buffer, sizeof(buffer), 0)) > 0) {
+    nlMsg = (struct nlmsghdr *)buffer;
     for (; NLMSG_OK(nlMsg, len); nlMsg = NLMSG_NEXT(nlMsg, len)) {
-      if (nlMsg->nlmsg_type == NLMSG_DONE) {
+      if (nlMsg->nlmsg_type == NLMSG_DONE || nlMsg->nlmsg_type == NLMSG_ERROR) {
         found = true;
         break;
       }
@@ -345,7 +352,8 @@ std::string get_local_ip_for_gateway() {
    */
   void open_url(const std::string &url) {
     // set working dir to user home directory
-    auto working_dir = boost::filesystem::path(std::getenv("HOME"));
+    const char *home = std::getenv("HOME");
+    auto working_dir = (home && home[0] != '\0') ? boost::filesystem::path(home) : boost::filesystem::current_path();
     std::string cmd = R"(xdg-open ")" + url + R"(")";
 
     boost::process::v1::environment _env = boost::this_process::environment();
@@ -573,7 +581,7 @@ std::string get_local_ip_for_gateway() {
 
             if (poll(&pfd, 1, -1) != 1) {
               BOOST_LOG(warning) << "poll() failed: "sv << errno;
-              break;
+              return false;
             }
 
             // Try to send again
@@ -635,7 +643,7 @@ std::string get_local_ip_for_gateway() {
 
             if (poll(&pfd, 1, -1) != 1) {
               BOOST_LOG(warning) << "poll() failed: "sv << errno;
-              break;
+              return false;
             }
 
             // Try to send again
@@ -754,20 +762,32 @@ std::string get_local_ip_for_gateway() {
   }
 
   // We can't track QoS state separately for each destination on this OS,
-  // so we keep a ref count to only disable QoS options when all clients
-  // are disconnected.
-  static std::atomic<int> qos_ref_count = 0;
+  // so we keep a ref count per socket FD to only disable QoS options when
+  // all clients sharing that socket are disconnected.
+  static std::mutex qos_ref_mutex;
+  static std::unordered_map<int, int> qos_ref_counts;
 
   class qos_t: public deinit_t {
   public:
     qos_t(int sockfd, std::vector<std::tuple<int, int, int>> options):
         sockfd(sockfd),
-        options(options) {
-      qos_ref_count++;
+        options(std::move(options)) {
+      std::lock_guard lg {qos_ref_mutex};
+      qos_ref_counts[sockfd]++;
     }
 
     virtual ~qos_t() {
-      if (--qos_ref_count == 0) {
+      bool should_reset = false;
+      {
+        std::lock_guard lg {qos_ref_mutex};
+        auto it = qos_ref_counts.find(sockfd);
+        if (it != qos_ref_counts.end() && --it->second == 0) {
+          qos_ref_counts.erase(it);
+          should_reset = true;
+        }
+      }
+
+      if (should_reset) {
         for (const auto &tuple : options) {
           auto reset_val = std::get<2>(tuple);
           if (setsockopt(sockfd, std::get<0>(tuple), std::get<1>(tuple), &reset_val, sizeof(reset_val)) < 0) {

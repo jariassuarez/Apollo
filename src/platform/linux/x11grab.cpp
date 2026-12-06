@@ -3,7 +3,10 @@
  * @brief Definitions for x11 capture.
  */
 // standard includes
+#include <condition_variable>
 #include <fstream>
+#include <mutex>
+#include <optional>
 #include <thread>
 
 // plaform includes
@@ -405,6 +408,10 @@ namespace platf {
       if (streamedMonitor != -1) {
         BOOST_LOG(info) << "Configuring selected display ("sv << streamedMonitor << ") to stream"sv;
         screen_res_t screenr {x11::rr::GetScreenResources(xdisplay.get(), xwindow)};
+        if (!screenr) {
+          BOOST_LOG(error) << "Could not get X11 screen resources"sv;
+          return -1;
+        }
         int output = screenr->noutput;
 
         output_info_t result;
@@ -426,13 +433,19 @@ namespace platf {
 
         if (result->crtc) {
           crtc_info_t crt_info {x11::rr::GetCrtcInfo(xdisplay.get(), screenr.get(), result->crtc)};
-          BOOST_LOG(info)
-            << "Streaming display: "sv << result->name << " with res "sv << crt_info->width << 'x' << crt_info->height << " offset by "sv << crt_info->x << 'x' << crt_info->y;
+          if (crt_info) {
+            BOOST_LOG(info)
+              << "Streaming display: "sv << result->name << " with res "sv << crt_info->width << 'x' << crt_info->height << " offset by "sv << crt_info->x << 'x' << crt_info->y;
 
-          width = crt_info->width;
-          height = crt_info->height;
-          offset_x = crt_info->x;
-          offset_y = crt_info->y;
+            width = crt_info->width;
+            height = crt_info->height;
+            offset_x = crt_info->x;
+            offset_y = crt_info->y;
+          } else {
+            BOOST_LOG(warning) << "Couldn't get CRTC info, defaulting to recording entire virtual desktop"sv;
+            width = xattr.width;
+            height = xattr.height;
+          }
         } else {
           BOOST_LOG(warning) << "Couldn't get requested display info, defaulting to recording entire virtual desktop"sv;
           width = xattr.width;
@@ -516,6 +529,10 @@ namespace platf {
       auto img = (x11_img_t *) img_out.get();
 
       XImage *x_img {x11::GetImage(xdisplay.get(), xwindow, offset_x, offset_y, width, height, AllPlanes, ZPixmap)};
+      if (!x_img) {
+        BOOST_LOG(error) << "Could not get X11 image"sv;
+        return capture_e::reinit;
+      }
       img->frame_timestamp = std::chrono::steady_clock::now();
 
       img->width = x_img->width;
@@ -577,22 +594,57 @@ namespace platf {
 
     shm_data_t data;
 
-    task_pool_util::TaskPool::task_id_t refresh_task_id;
+    std::mutex refresh_mutex;
+    std::condition_variable refresh_cv;
+    std::optional<task_pool_util::TaskPool::task_id_t> refresh_task_id;
+    bool refresh_stopping {false};
+    bool refresh_finished {false};
 
     void delayed_refresh() {
-      refresh();
+      {
+        std::lock_guard lg {refresh_mutex};
+        if (refresh_stopping) {
+          refresh_finished = true;
+          refresh_cv.notify_all();
+          return;
+        }
+      }
 
-      refresh_task_id = task_pool.pushDelayed(&shm_attr_t::delayed_refresh, 2s, this).task_id;
+      XWindowAttributes attr {};
+      x11::GetWindowAttributes(xdisplay.get(), xwindow, &attr);
+
+      {
+        std::lock_guard lg {refresh_mutex};
+        xattr = attr;
+        if (!refresh_stopping) {
+          refresh_task_id = task_pool.pushDelayed(&shm_attr_t::delayed_refresh, 2s, this).task_id;
+        } else {
+          refresh_finished = true;
+          refresh_cv.notify_all();
+        }
+      }
     }
 
     shm_attr_t(mem_type_e mem_type):
         x11_attr_t(mem_type),
         shm_xdisplay {x11::OpenDisplay(nullptr)} {
-      refresh_task_id = task_pool.pushDelayed(&shm_attr_t::delayed_refresh, 2s, this).task_id;
     }
 
     ~shm_attr_t() override {
-      while (!task_pool.cancel(refresh_task_id));
+      std::optional<task_pool_util::TaskPool::task_id_t> task_id;
+      {
+        std::lock_guard lg {refresh_mutex};
+        refresh_stopping = true;
+        task_id = refresh_task_id;
+        refresh_task_id.reset();
+      }
+
+      if (task_id && !task_pool.cancel(*task_id)) {
+        std::unique_lock ul {refresh_mutex};
+        refresh_cv.wait(ul, [this]() {
+          return refresh_finished;
+        });
+      }
     }
 
     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
@@ -641,8 +693,16 @@ namespace platf {
     }
 
     capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) {
+      int cur_width;
+      int cur_height;
+      {
+        std::lock_guard lg {refresh_mutex};
+        cur_width = xattr.width;
+        cur_height = xattr.height;
+      }
+
       // The whole X server changed, so we must reinit everything
-      if (xattr.width != env_width || xattr.height != env_height) {
+      if (cur_width != env_width || cur_height != env_height) {
         BOOST_LOG(warning) << "X dimensions changed in SHM mode, request reinit"sv;
         return capture_e::reinit;
       } else {
@@ -691,6 +751,10 @@ namespace platf {
       }
 
       shm_xdisplay.reset(x11::OpenDisplay(nullptr));
+      if (!shm_xdisplay) {
+        BOOST_LOG(error) << "Could not open X11 display"sv;
+        return -1;
+      }
       xcb.reset(xcb::connect(nullptr, nullptr));
       if (xcb::connection_has_error(xcb.get())) {
         return -1;
@@ -719,6 +783,11 @@ namespace platf {
         BOOST_LOG(error) << "shmat failed"sv;
 
         return -1;
+      }
+
+      {
+        std::lock_guard lg {refresh_mutex};
+        refresh_task_id = task_pool.pushDelayed(&shm_attr_t::delayed_refresh, 2s, this).task_id;
       }
 
       return 0;
@@ -779,6 +848,10 @@ namespace platf {
 
     auto xwindow = DefaultRootWindow(xdisplay.get());
     screen_res_t screenr {x11::rr::GetScreenResources(xdisplay.get(), xwindow)};
+    if (!screenr) {
+      BOOST_LOG(error) << "Could not get X11 screen resources"sv;
+      return {};
+    }
     int output = screenr->noutput;
 
     int monitor = 0;
@@ -833,6 +906,9 @@ namespace platf {
       cursor_t cursor;
 
       cursor.ctx.reset((cursor_ctx_t::pointer) x11::OpenDisplay(nullptr));
+      if (!cursor.ctx) {
+        return std::nullopt;
+      }
 
       return cursor;
     }
@@ -841,6 +917,10 @@ namespace platf {
       auto display = (xdisplay_t::pointer) ctx.get();
 
       xcursor_t xcursor = fix::GetCursorImage(display);
+      if (!xcursor) {
+        BOOST_LOG(error) << "Couldn't get cursor from XFixesGetCursorImage"sv;
+        return;
+      }
 
       if (img.serial != xcursor->cursor_serial) {
         auto buf_size = xcursor->width * xcursor->height * sizeof(int);

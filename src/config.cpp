@@ -855,8 +855,8 @@ namespace config {
   }
 
   bool to_bool(std::string &boolean) {
-    std::for_each(std::begin(boolean), std::end(boolean), [](char ch) {
-      return (char) std::tolower(ch);
+    std::transform(std::begin(boolean), std::end(boolean), std::begin(boolean), [](unsigned char ch) {
+      return static_cast<char>(std::tolower(ch));
     });
 
     return boolean == "true"sv ||
@@ -876,6 +876,17 @@ namespace config {
     }
 
     input = to_bool(tmp);
+  }
+
+  void bool_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, std::optional<int> &input) {
+    std::string tmp;
+    string_f(vars, name, tmp);
+
+    if (tmp.empty()) {
+      return;
+    }
+
+    input = to_bool(tmp) ? 1 : 0;
   }
 
   void double_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, double &input) {
@@ -930,7 +941,10 @@ namespace config {
     auto pos = begin;
     while (pos < std::cend(string)) {
       if (*pos == '[') {
-        pos = skip_list(pos + 1, std::cend(string)) + 1;
+        pos = skip_list(pos + 1, std::cend(string));
+        if (pos < std::cend(string)) {
+          ++pos;
+        }
       } else if (*pos == ']') {
         break;
       } else if (*pos == ',') {
@@ -1078,10 +1092,11 @@ namespace config {
   }
 
   std::vector<::std::string_view> &get_supported_gamepad_options() {
-    const auto options = platf::supported_gamepads(nullptr);
+    const auto &options = platf::supported_gamepads(nullptr);
     static std::vector<::std::string_view> opts {};
+    opts.clear();
     opts.reserve(options.size());
-    for (auto &opt : options) {
+    for (const auto &opt : options) {
       opts.emplace_back(opt.name);
     }
     return opts;
@@ -1166,13 +1181,17 @@ namespace config {
       video.amd.amd_usage_av1 = amd::usage_from_view<amd::usage_av1_e>(usage, video.amd.amd_usage_av1);
     }
 
-    bool_f(vars, "amd_preanalysis", (bool &) video.amd.amd_preanalysis);
-    bool_f(vars, "amd_vbaq", (bool &) video.amd.amd_vbaq);
-    bool_f(vars, "amd_enforce_hrd", (bool &) video.amd.amd_enforce_hrd);
+    bool_f(vars, "amd_preanalysis", video.amd.amd_preanalysis);
+    bool_f(vars, "amd_vbaq", video.amd.amd_vbaq);
+    bool_f(vars, "amd_enforce_hrd", video.amd.amd_enforce_hrd);
 
     int_f(vars, "vt_coder", video.vt.vt_coder, vt::coder_from_view);
-    int_f(vars, "vt_software", video.vt.vt_allow_sw, vt::allow_software_from_view);
-    int_f(vars, "vt_software", video.vt.vt_require_sw, vt::force_software_from_view);
+    std::string vt_software;
+    string_f(vars, "vt_software", vt_software);
+    if (!vt_software.empty()) {
+      video.vt.vt_allow_sw = vt::allow_software_from_view(vt_software);
+      video.vt.vt_require_sw = vt::force_software_from_view(vt_software);
+    }
     int_f(vars, "vt_realtime", video.vt.vt_realtime, vt::rt_from_view);
 
     bool_f(vars, "vaapi_strict_rc_buffer", video.vaapi.strict_rc_buffer);
@@ -1303,7 +1322,7 @@ namespace config {
     bool_f(vars, "forward_rumble", input.forward_rumble);
 
     int port = sunshine.port;
-    int_between_f(vars, "port"s, port, {1024 + nvhttp::PORT_HTTPS, 65535 - rtsp_stream::RTSP_SETUP_PORT});
+    int_between_f(vars, "port"s, port, {1024 - nvhttp::PORT_HTTPS, 65535 - rtsp_stream::RTSP_SETUP_PORT});
     sunshine.port = (std::uint16_t) port;
 
     string_restricted_f(vars, "address_family", sunshine.address_family, {"ipv4"sv, "both"sv});

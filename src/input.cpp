@@ -271,7 +271,11 @@ namespace input {
   }
 
   void print(PNV_UNICODE_PACKET packet) {
-    std::string text(packet->text, util::endian::big(packet->header.size) - sizeof(packet->header.magic));
+    auto header_size = util::endian::big(packet->header.size);
+    if (header_size < sizeof(packet->header.magic)) {
+      return;
+    }
+    std::string text(packet->text, header_size - sizeof(packet->header.magic));
     BOOST_LOG(debug)
       << "--begin unicode packet--"sv << std::endl
       << "text ["sv << text << ']' << std::endl
@@ -390,6 +394,50 @@ namespace input {
       << "--end controller battery packet--"sv;
   }
 
+  bool validate_packet_size(const void *payload, std::size_t size) {
+    if (!payload || size < sizeof(NV_INPUT_HEADER)) {
+      return false;
+    }
+
+    auto header = (const NV_INPUT_HEADER *) payload;
+    switch (util::endian::little(header->magic)) {
+      case MOUSE_MOVE_REL_MAGIC_GEN5:
+        return size >= sizeof(NV_REL_MOUSE_MOVE_PACKET);
+      case MOUSE_MOVE_ABS_MAGIC:
+        return size >= sizeof(NV_ABS_MOUSE_MOVE_PACKET);
+      case MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5:
+      case MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5:
+        return size >= sizeof(NV_MOUSE_BUTTON_PACKET);
+      case SCROLL_MAGIC_GEN5:
+        return size >= sizeof(NV_SCROLL_PACKET);
+      case SS_HSCROLL_MAGIC:
+        return size >= sizeof(SS_HSCROLL_PACKET);
+      case KEY_DOWN_EVENT_MAGIC:
+      case KEY_UP_EVENT_MAGIC:
+        return size >= sizeof(NV_KEYBOARD_PACKET);
+      case UTF8_TEXT_EVENT_MAGIC: {
+        auto header_size = util::endian::big(header->size);
+        return header_size >= sizeof(header->magic) && header_size <= size - sizeof(header->size);
+      }
+      case MULTI_CONTROLLER_MAGIC_GEN5:
+        return size >= sizeof(NV_MULTI_CONTROLLER_PACKET);
+      case SS_TOUCH_MAGIC:
+        return size >= sizeof(SS_TOUCH_PACKET);
+      case SS_PEN_MAGIC:
+        return size >= sizeof(SS_PEN_PACKET);
+      case SS_CONTROLLER_ARRIVAL_MAGIC:
+        return size >= sizeof(SS_CONTROLLER_ARRIVAL_PACKET);
+      case SS_CONTROLLER_TOUCH_MAGIC:
+        return size >= sizeof(SS_CONTROLLER_TOUCH_PACKET);
+      case SS_CONTROLLER_MOTION_MAGIC:
+        return size >= sizeof(SS_CONTROLLER_MOTION_PACKET);
+      case SS_CONTROLLER_BATTERY_MAGIC:
+        return size >= sizeof(SS_CONTROLLER_BATTERY_PACKET);
+      default:
+        return true;
+    }
+  }
+
   void print(void *payload) {
     auto header = (PNV_INPUT_HEADER) payload;
 
@@ -439,6 +487,14 @@ namespace input {
         print((PSS_CONTROLLER_BATTERY_PACKET) payload);
         break;
     }
+  }
+
+  void print(void *payload, std::size_t size) {
+    if (!validate_packet_size(payload, size)) {
+      return;
+    }
+
+    print(payload);
   }
 
   void passthrough(std::shared_ptr<input_t> &input, PNV_REL_MOUSE_MOVE_PACKET packet) {
@@ -589,6 +645,7 @@ namespace input {
         auto left_released = mouse_press[BUTTON_LEFT];
         if (left_released) {
           // Already released left button
+          input->mouse_left_button_timeout = nullptr;
           return;
         }
         platf::button_mouse(platf_input, BUTTON_LEFT, release);
@@ -825,7 +882,11 @@ namespace input {
       return;
     }
 
-    auto size = util::endian::big(packet->header.size) - sizeof(packet->header.magic);
+    auto header_size = util::endian::big(packet->header.size);
+    if (header_size < sizeof(packet->header.magic)) {
+      return;
+    }
+    auto size = header_size - sizeof(packet->header.magic);
     platf::unicode(platf_input, packet->text, size);
   }
 
@@ -1107,6 +1168,10 @@ namespace input {
       gamepad.id = id;
     } else if (!(packet->activeGamepadMask & (1 << packet->controllerNumber)) && gamepad.id >= 0) {
       // If this is the final event for a gamepad being removed, free the gamepad and return.
+      if (gamepad.back_timeout_id) {
+        task_pool.cancel(gamepad.back_timeout_id);
+        gamepad.back_timeout_id = nullptr;
+      }
       free_gamepad(platf_input, gamepad.id);
       gamepad.id = -1;
       return;
@@ -1158,6 +1223,10 @@ namespace input {
         if (config::input.back_button_timeout >= 0ms) {
           auto f = [input, controller = packet->controllerNumber]() {
             auto &gamepad = input->gamepads[controller];
+            if (gamepad.id < 0) {
+              gamepad.back_timeout_id = nullptr;
+              return;
+            }
 
             auto &state = gamepad.gamepad_state;
 
@@ -1209,10 +1278,10 @@ namespace input {
     short deltaX, deltaY;
 
     // Batching is safe as long as the result doesn't overflow a 16-bit integer
-    if (!__builtin_add_overflow(util::endian::big(dest->deltaX), util::endian::big(src->deltaX), &deltaX)) {
+    if (__builtin_add_overflow(util::endian::big(dest->deltaX), util::endian::big(src->deltaX), &deltaX)) {
       return batch_result_e::terminate_batch;
     }
-    if (!__builtin_add_overflow(util::endian::big(dest->deltaY), util::endian::big(src->deltaY), &deltaY)) {
+    if (__builtin_add_overflow(util::endian::big(dest->deltaY), util::endian::big(src->deltaY), &deltaY)) {
       return batch_result_e::terminate_batch;
     }
 
@@ -1249,7 +1318,7 @@ namespace input {
     short scrollAmt;
 
     // Batching is safe as long as the result doesn't overflow a 16-bit integer
-    if (!__builtin_add_overflow(util::endian::big(dest->scrollAmt1), util::endian::big(src->scrollAmt1), &scrollAmt)) {
+    if (__builtin_add_overflow(util::endian::big(dest->scrollAmt1), util::endian::big(src->scrollAmt1), &scrollAmt)) {
       return batch_result_e::terminate_batch;
     }
 
@@ -1269,7 +1338,7 @@ namespace input {
     short scrollAmt;
 
     // Batching is safe as long as the result doesn't overflow a 16-bit integer
-    if (!__builtin_add_overflow(util::endian::big(dest->scrollAmount), util::endian::big(src->scrollAmount), &scrollAmt)) {
+    if (__builtin_add_overflow(util::endian::big(dest->scrollAmount), util::endian::big(src->scrollAmount), &scrollAmt)) {
       return batch_result_e::terminate_batch;
     }
 
@@ -1442,7 +1511,11 @@ namespace input {
    * @param src A later packet to attempt to batch.
    * @return The status of the batching operation.
    */
-  batch_result_e batch(PNV_INPUT_HEADER dest, PNV_INPUT_HEADER src) {
+  batch_result_e batch(PNV_INPUT_HEADER dest, std::size_t dest_size, PNV_INPUT_HEADER src, std::size_t src_size) {
+    if (!validate_packet_size(dest, dest_size) || !validate_packet_size(src, src_size)) {
+      return batch_result_e::terminate_batch;
+    }
+
     // We can only batch if the packet types are the same
     if (dest->magic != src->magic) {
       return batch_result_e::terminate_batch;
@@ -1496,8 +1569,12 @@ namespace input {
 
       // Pop off the first entry, which we will send
       entry = input->input_queue.front();
-      payload = (PNV_INPUT_HEADER) entry.data();
       input->input_queue.pop_front();
+      if (!validate_packet_size(entry.data(), entry.size())) {
+        BOOST_LOG(warning) << "Input: Dropping invalid input packet (size "sv << entry.size() << ')';
+        return;
+      }
+      payload = (PNV_INPUT_HEADER) entry.data();
 
       // Try to batch with remaining items on the queue
       auto i = input->input_queue.begin();
@@ -1505,7 +1582,7 @@ namespace input {
         auto batchable_entry = *i;
         auto batchable_payload = (PNV_INPUT_HEADER) batchable_entry.data();
 
-        auto batch_result = batch(payload, batchable_payload);
+        auto batch_result = batch(payload, entry.size(), batchable_payload, batchable_entry.size());
         if (batch_result == batch_result_e::terminate_batch) {
           // Stop batching
           break;
@@ -1520,7 +1597,7 @@ namespace input {
     }
 
     // Print the final input packet
-    input::print((void *) payload);
+    input::print((void *) payload, entry.size());
 
     // Send the batched input to the OS
     switch (util::endian::little(payload->magic)) {
@@ -1579,6 +1656,11 @@ namespace input {
   void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const crypto::PERM& permission) {
     // No input permissions at all
     if (!(permission & crypto::PERM::_all_inputs)) {
+      return;
+    }
+
+    if (input_data.size() < sizeof(NV_INPUT_HEADER) || !validate_packet_size(input_data.data(), input_data.size())) {
+      BOOST_LOG(warning) << "Input: Runt or invalid input packet (size "sv << input_data.size() << ')';
       return;
     }
 

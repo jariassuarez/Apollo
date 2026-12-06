@@ -170,6 +170,8 @@ namespace nvprefs {
         if (!pimpl->undo_file->delete_file()) {
           error_message("Couldn't delete undo file");
         }
+        pimpl->undo_file.reset();
+        pimpl->undo_data.reset();
         return false;
       }
 

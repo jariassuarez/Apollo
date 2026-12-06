@@ -87,9 +87,8 @@
           method: 'POST',
           body: JSON.stringify(this.passwordData),
         }).then((r) => {
-          this.loading = false;
           if (r.status === 200) {
-            r.json().then((rj) => {
+            return r.json().then((rj) => {
               this.success = rj.status;
               if (this.success === true) {
                 setTimeout(() => {
@@ -102,6 +101,10 @@
           } else {
             this.error = "Internal Server Error";
           }
+        }).catch((e) => {
+          this.error = e.message || "Internal Server Error";
+        }).finally(() => {
+          this.loading = false;
         });
       },
     },

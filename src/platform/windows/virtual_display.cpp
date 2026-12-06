@@ -1,5 +1,8 @@
 #include <windows.h>
+#include <chrono>
+#include <condition_variable>
 #include <iostream>
+#include <mutex>
 #include <vector>
 #include <setupapi.h>
 #include <initguid.h>
@@ -21,6 +24,11 @@ namespace VDISPLAY {
 // static const GUID DEFAULT_DISPLAY_GUID = { 0xdff7fd29, 0x5b75, 0x41d1, { 0x97, 0x31, 0xb3, 0x2a, 0x17, 0xa1, 0x71, 0x04 } };
 
 HANDLE SUDOVDA_DRIVER_HANDLE = INVALID_HANDLE_VALUE;
+static std::mutex driver_handle_mutex;
+static std::mutex ping_thread_mutex;
+static std::condition_variable ping_thread_cv;
+static bool ping_thread_stop = false;
+static std::thread ping_thread;
 
 // START ISOLATED DISPLAY DECLARATIONS
 struct positionwidthheight;
@@ -149,7 +157,7 @@ LONG changeDisplaySettings2(const wchar_t* deviceName, int width, int height, in
 		sDisplayOutput += printAllDisplays(displayArray);
 
 		int iIndex;
-		int xdifference, ydifference = 0;
+		int xdifference = 0, ydifference = 0;
 		for (iIndex = 0; iIndex < displayArray.size(); iIndex += 1)
 		{
 
@@ -196,8 +204,8 @@ LONG changeDisplaySettings2(const wchar_t* deviceName, int width, int height, in
 			{
 				delete displayArray[iIndex];
 			}
-			displayArray.clear();
 		}
+		displayArray.clear();
 	}
 
 	// After performing the isolated display movements, do the regular movements
@@ -311,7 +319,7 @@ LONG changeDisplaySettings(const wchar_t* deviceName, int width, int height, int
 
 std::wstring getPrimaryDisplay() {
 	DISPLAY_DEVICEW displayDevice;
-	displayDevice.cb = sizeof(DISPLAY_DEVICE);
+	displayDevice.cb = sizeof(displayDevice);
 
 	std::wstring primaryDeviceName;
 
@@ -339,7 +347,7 @@ bool setPrimaryDisplay(const wchar_t* primaryDeviceName) {
 	LONG result;
 
 	DISPLAY_DEVICEW displayDevice;
-	displayDevice.cb = sizeof(DISPLAY_DEVICEA);
+	displayDevice.cb = sizeof(displayDevice);
 	int device_index = 0;
 
 	while (EnumDisplayDevicesW(NULL, device_index, &displayDevice, 0)) {
@@ -549,7 +557,25 @@ bool setDisplayHDRByName(const wchar_t* displayName, bool enableAdvancedColor) {
 	return setDisplayHDR(adapterId, targetId, enableAdvancedColor);
 }
 
+static void stopPingThread() {
+	{
+		std::lock_guard lg(ping_thread_mutex);
+		ping_thread_stop = true;
+	}
+	ping_thread_cv.notify_all();
+	if (ping_thread.joinable()) {
+		if (ping_thread.get_id() == std::this_thread::get_id()) {
+			ping_thread.detach();
+		} else {
+			ping_thread.join();
+		}
+	}
+}
+
 void closeVDisplayDevice() {
+	stopPingThread();
+
+	std::lock_guard lg(driver_handle_mutex);
 	if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
 		return;
 	}
@@ -561,9 +587,10 @@ void closeVDisplayDevice() {
 
 DRIVER_STATUS openVDisplayDevice() {
 	uint32_t retryInterval = 20;
+	HANDLE handle = INVALID_HANDLE_VALUE;
 	while (true) {
-		SUDOVDA_DRIVER_HANDLE = OpenDevice(&SUVDA_INTERFACE_GUID);
-		if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
+		handle = OpenDevice(&SUVDA_INTERFACE_GUID);
+		if (handle == INVALID_HANDLE_VALUE) {
 			if (retryInterval > 320) {
 				printf("[SUDOVDA] Open device failed!\n");
 				return DRIVER_STATUS::FAILED;
@@ -576,7 +603,12 @@ DRIVER_STATUS openVDisplayDevice() {
 		break;
 	}
 
-	if (!CheckProtocolCompatible(SUDOVDA_DRIVER_HANDLE)) {
+	{
+		std::lock_guard lg(driver_handle_mutex);
+		SUDOVDA_DRIVER_HANDLE = handle;
+	}
+
+	if (!CheckProtocolCompatible(handle)) {
 		printf("[SUDOVDA] SUDOVDA protocol not compatible with driver!\n");
 		closeVDisplayDevice();
 		return DRIVER_STATUS::VERSION_INCOMPATIBLE;
@@ -586,36 +618,63 @@ DRIVER_STATUS openVDisplayDevice() {
 }
 
 bool startPingThread(std::function<void()> failCb) {
-	if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
-		return false;
-	}
+	stopPingThread();
 
 	VIRTUAL_DISPLAY_GET_WATCHDOG_OUT watchdogOut;
-	if (GetWatchdogTimeout(SUDOVDA_DRIVER_HANDLE, watchdogOut)) {
-		printf("[SUDOVDA] Watchdog: Timeout %d, Countdown %d\n", watchdogOut.Timeout, watchdogOut.Countdown);
-	} else {
-		printf("[SUDOVDA] Watchdog fetch failed!\n");
-		return false;
+	{
+		std::lock_guard lg(driver_handle_mutex);
+		if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
+			return false;
+		}
+
+		if (GetWatchdogTimeout(SUDOVDA_DRIVER_HANDLE, watchdogOut)) {
+			printf("[SUDOVDA] Watchdog: Timeout %d, Countdown %d\n", watchdogOut.Timeout, watchdogOut.Countdown);
+		} else {
+			printf("[SUDOVDA] Watchdog fetch failed!\n");
+			return false;
+		}
 	}
 
 	if (watchdogOut.Timeout) {
 		auto sleepInterval = watchdogOut.Timeout * 1000 / 3;
-		std::thread ping_thread([sleepInterval, failCb = std::move(failCb)]{
-			uint8_t fail_count = 0;
-			for (;;) {
-				if (!sleepInterval) return;
-				if (!PingDriver(SUDOVDA_DRIVER_HANDLE)) {
-					fail_count += 1;
-					if (fail_count > 3) {
-						failCb();
+		if (sleepInterval) {
+			{
+				std::lock_guard lg(ping_thread_mutex);
+				ping_thread_stop = false;
+			}
+			ping_thread = std::thread([sleepInterval, failCb = std::move(failCb)]{
+				uint8_t fail_count = 0;
+				for (;;) {
+					bool ping_ok = false;
+					{
+						std::lock_guard lg(driver_handle_mutex);
+						if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
+							return;
+						}
+						ping_ok = PingDriver(SUDOVDA_DRIVER_HANDLE);
+					}
+
+					if (!ping_ok) {
+						fail_count += 1;
+						if (fail_count > 3) {
+							if (failCb) {
+								failCb();
+							}
+							return;
+						}
+					} else {
+						fail_count = 0;
+					}
+
+					std::unique_lock ul(ping_thread_mutex);
+					if (ping_thread_cv.wait_for(ul, std::chrono::milliseconds(sleepInterval), []() {
+						return ping_thread_stop;
+					})) {
 						return;
 					}
-				};
-				Sleep(sleepInterval);
-			}
-		});
-
-		ping_thread.detach();
+				}
+			});
+		}
 	}
 
 	return true;
@@ -1176,7 +1235,7 @@ std::vector< struct positionwidthheight*>rearrangeVirtualDisplayForLowerRight(st
 
 std::vector <std::wstring> matchDisplay(std::wstring sMatch) {
 	DISPLAY_DEVICEW displayDevice;
-	displayDevice.cb = sizeof(DISPLAY_DEVICE);
+	displayDevice.cb = sizeof(displayDevice);
 
 	std::wstring matchDeviceName;
 

@@ -507,7 +507,7 @@ namespace platf::audio {
 
       REFERENCE_TIME default_latency;
       audio_client->GetDevicePeriod(&default_latency, nullptr);
-      default_latency_ms = default_latency / 1000;
+      default_latency_ms = std::max<REFERENCE_TIME>(1, default_latency / 10000);
 
       std::uint32_t frames;
       status = audio_client->GetBufferSize(&frames);
@@ -820,9 +820,17 @@ namespace platf::audio {
         prop_var_t current_device_format;
 
         if (SUCCEEDED(current_default_dev->OpenPropertyStore(STGM_READ, &prop)) && SUCCEEDED(prop->GetValue(PKEY_AudioEngine_DeviceFormat, &current_device_format.prop))) {
-          auto *format = (WAVEFORMATEXTENSIBLE *) current_device_format.prop.blob.pBlobData;
-          wanted_bits_per_sample = format->Samples.wValidBitsPerSample;
-          BOOST_LOG(info) << "Virtual audio device will use "sv << wanted_bits_per_sample << "-bit to match default device"sv;
+          if (current_device_format.prop.vt == VT_BLOB && current_device_format.prop.blob.pBlobData != nullptr) {
+            if (current_device_format.prop.blob.cbSize >= sizeof(WAVEFORMATEXTENSIBLE)) {
+              auto *format = (WAVEFORMATEXTENSIBLE *) current_device_format.prop.blob.pBlobData;
+              wanted_bits_per_sample = format->Samples.wValidBitsPerSample;
+              BOOST_LOG(info) << "Virtual audio device will use "sv << wanted_bits_per_sample << "-bit to match default device"sv;
+            } else if (current_device_format.prop.blob.cbSize >= sizeof(WAVEFORMATEX)) {
+              auto *format = (WAVEFORMATEX *) current_device_format.prop.blob.pBlobData;
+              wanted_bits_per_sample = format->wBitsPerSample;
+              BOOST_LOG(info) << "Virtual audio device will use "sv << wanted_bits_per_sample << "-bit to match default device"sv;
+            }
+          }
         }
       }
 

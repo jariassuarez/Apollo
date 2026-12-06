@@ -35,19 +35,32 @@ namespace platf::dxgi {
     auto cursor_width = width - cursor_skip_x - cursor_truncate_x;
     auto cursor_height = height - cursor_skip_y - cursor_truncate_y;
 
-    if (cursor_height > height || cursor_width > width) {
+    if (cursor_height <= 0 || cursor_width <= 0 || cursor_height > height || cursor_width > width) {
       return;
     }
 
     auto img_skip_y = std::max(0, cursor.y);
     auto img_skip_x = std::max(0, cursor.x);
 
-    auto cursor_img_data = cursor.img_data.data() + cursor_skip_y * pitch;
-
     int delta_height = std::min(cursor_height - cursor_truncate_y, std::max(0, img.height - img_skip_y));
     int delta_width = std::min(cursor_width - cursor_truncate_x, std::max(0, img.width - img_skip_x));
 
+    if (delta_height <= 0 || delta_width <= 0 || pitch <= 0) {
+      return;
+    }
+
+    auto cursor_offset = static_cast<std::size_t>(cursor_skip_y) * pitch;
+    if (cursor_offset >= cursor.img_data.size() ||
+        static_cast<std::size_t>(cursor_skip_y + height + delta_height) * pitch > cursor.img_data.size()) {
+      return;
+    }
+
+    auto cursor_img_data = cursor.img_data.data() + cursor_offset;
+
     auto pixels_per_byte = width / pitch;
+    if (pixels_per_byte <= 0) {
+      return;
+    }
     auto bytes_per_row = delta_width / pixels_per_byte;
 
     auto img_data = (int *) img.data;
@@ -125,19 +138,30 @@ namespace platf::dxgi {
     auto cursor_width = width - cursor_skip_x - cursor_truncate_x;
     auto cursor_height = height - cursor_skip_y - cursor_truncate_y;
 
-    if (cursor_height > height || cursor_width > width) {
+    if (cursor_height <= 0 || cursor_width <= 0 || cursor_height > height || cursor_width > width) {
       return;
     }
-
-    auto cursor_img_data = (int *) &cursor.img_data[cursor_skip_y * pitch];
 
     int delta_height = std::min(cursor_height - cursor_truncate_y, std::max(0, img.height - img_skip_y));
     int delta_width = std::min(cursor_width - cursor_truncate_x, std::max(0, img.width - img_skip_x));
 
+    if (delta_height <= 0 || delta_width <= 0 || pitch < 4) {
+      return;
+    }
+
+    auto cursor_offset = static_cast<std::size_t>(cursor_skip_y) * pitch;
+    if (cursor_offset >= cursor.img_data.size() ||
+        static_cast<std::size_t>(cursor_skip_y + delta_height) * pitch > cursor.img_data.size()) {
+      return;
+    }
+
+    auto cursor_img_data = (int *) &cursor.img_data[cursor_offset];
+    auto pitch_pixels = pitch / 4;
+
     auto img_data = (int *) img.data;
 
     for (int i = 0; i < delta_height; ++i) {
-      auto cursor_begin = &cursor_img_data[i * cursor.shape_info.Width + cursor_skip_x];
+      auto cursor_begin = &cursor_img_data[i * pitch_pixels + cursor_skip_x];
       auto cursor_end = &cursor_begin[delta_width];
 
       auto img_pixel_p = &img_data[(i + img_skip_y) * (img.row_pitch / img.pixel_pitch) + img_skip_x];
@@ -346,7 +370,7 @@ namespace platf::dxgi {
     // Reallocate the image buffer if the pitch changes
     if (!dummy && img->row_pitch != img_info.RowPitch) {
       img->row_pitch = img_info.RowPitch;
-      delete img->data;
+      delete[] img->data;
       img->data = nullptr;
     }
 

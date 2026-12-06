@@ -50,7 +50,7 @@ if exist "%OLD_DIR%\covers\" (
         move "%OLD_DIR%\covers" "%NEW_DIR%\"
 
         rem Fix apps.json image path values that point at the old covers directory
-        powershell -NoProfile -c "(Get-Content '%NEW_DIR%\apps.json').replace('.\/covers\/', '.\/config\/covers\/') | Set-Content '%NEW_DIR%\apps.json'"
+        powershell -NoProfile -Command "$p = Join-Path $env:NEW_DIR 'apps.json'; if (Test-Path -LiteralPath $p) { $c = Get-Content -LiteralPath $p -Raw -Encoding UTF8; if ($null -ne $c) { Set-Content -LiteralPath $p -Value $c.Replace('.\/covers\/', '.\/config\/covers\/') -Encoding UTF8 -NoNewline } }"
     )
 )
 

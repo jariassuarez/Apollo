@@ -526,7 +526,7 @@ namespace va {
     va->va_display = display.get();
 
     vaSetErrorCallback(display.get(), __log, &error);
-    vaSetErrorCallback(display.get(), __log, &info);
+    vaSetInfoCallback(display.get(), __log, &info);
 
     int major, minor;
     auto status = vaInitialize(display.get(), &major, &minor);
@@ -586,7 +586,7 @@ namespace va {
 
       auto bytes = readlink(std::format("/proc/self/fd/{}", fd).c_str(), string, sizeof(string));
 
-      std::string_view render_device {string, (std::size_t) bytes};
+      std::string_view render_device = bytes < 0 ? "unknown"sv : std::string_view {string, (std::size_t) bytes};
 
       BOOST_LOG(error) << "Couldn't open a va display from DRM with device: "sv << render_device;
       return false;

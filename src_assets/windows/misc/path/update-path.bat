@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableDelayedExpansion
+setlocal
 
 rem Check if parameter is provided
 if "%~1"=="" (
@@ -9,103 +9,17 @@ if "%~1"=="" (
     exit /b 1
 )
 
+if /i not "%~1"=="add" if /i not "%~1"=="remove" (
+    echo Unknown parameter: %~1
+    echo Usage: %0 [add^|remove]
+    exit /b 1
+)
+
 rem Get Apollo root directory
 for %%I in ("%~dp0\..") do set "ROOT_DIR=%%~fI"
-echo Apollo root directory: !ROOT_DIR!
+echo Apollo root directory: %ROOT_DIR%
 
-rem Define directories to add to path
-set "PATHS_TO_MANAGE[0]=!ROOT_DIR!"
-set "PATHS_TO_MANAGE[1]=!ROOT_DIR!\tools"
+set "ACTION=%~1"
 
-rem System path registry location
-set "KEY_NAME=HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
-set "VALUE_NAME=Path"
-
-rem Get the current path
-for /f "tokens=2*" %%A in ('reg query "%KEY_NAME%" /v "%VALUE_NAME%"') do set "CURRENT_PATH=%%B"
-echo Current path: !CURRENT_PATH!
-
-rem Check if adding to path
-if /i "%~1"=="add" (
-    set "NEW_PATH=!CURRENT_PATH!"
-
-    rem Process each directory to add
-    for /L %%i in (0,1,1) do (
-        set "DIR_TO_ADD=!PATHS_TO_MANAGE[%%i]!"
-
-        rem Check if path already contains this directory
-        echo "!CURRENT_PATH!" | findstr /i /c:"!DIR_TO_ADD!" > nul
-        if !ERRORLEVEL!==0 (
-            echo !DIR_TO_ADD! already in path
-        ) else (
-            echo Adding to path: !DIR_TO_ADD!
-            set "NEW_PATH=!NEW_PATH!;!DIR_TO_ADD!"
-        )
-    )
-
-    rem Only update if path was changed
-    if "!NEW_PATH!" neq "!CURRENT_PATH!" (
-        rem Set the new path in the registry
-        reg add "%KEY_NAME%" /v "%VALUE_NAME%" /t REG_EXPAND_SZ /d "!NEW_PATH!" /f
-        if !ERRORLEVEL!==0 (
-            echo Successfully added Apollo directories to PATH
-        ) else (
-            echo Failed to add Apollo directories to PATH
-        )
-    ) else (
-        echo No changes needed to PATH
-    )
-    exit /b !ERRORLEVEL!
-)
-
-rem Check if removing from path
-if /i "%~1"=="remove" (
-    set "CHANGES_MADE=0"
-
-    rem Process each directory to remove
-    for /L %%i in (0,1,1) do (
-        set "DIR_TO_REMOVE=!PATHS_TO_MANAGE[%%i]!"
-
-        rem Check if path contains this directory
-        echo "!CURRENT_PATH!" | findstr /i /c:"!DIR_TO_REMOVE!" > nul
-        if !ERRORLEVEL!==0 (
-            echo Removing from path: !DIR_TO_REMOVE!
-
-            rem Build a new path by parsing and filtering the current path
-            set "NEW_PATH="
-            for %%p in ("!CURRENT_PATH:;=" "!") do (
-                set "PART=%%~p"
-                if /i "!PART!" NEQ "!DIR_TO_REMOVE!" (
-                    if defined NEW_PATH (
-                        set "NEW_PATH=!NEW_PATH!;!PART!"
-                    ) else (
-                        set "NEW_PATH=!PART!"
-                    )
-                )
-            )
-
-            set "CURRENT_PATH=!NEW_PATH!"
-            set "CHANGES_MADE=1"
-        ) else (
-            echo !DIR_TO_REMOVE! not found in path
-        )
-    )
-
-    rem Only update if path was changed
-    if "!CHANGES_MADE!"=="1" (
-        rem Set the new path in the registry
-        reg add "%KEY_NAME%" /v "%VALUE_NAME%" /t REG_EXPAND_SZ /d "!CURRENT_PATH!" /f
-        if !ERRORLEVEL!==0 (
-            echo Successfully removed Apollo directories from PATH
-        ) else (
-            echo Failed to remove Apollo directories from PATH
-        )
-    ) else (
-        echo No changes needed to PATH
-    )
-    exit /b !ERRORLEVEL!
-)
-
-echo Unknown parameter: %~1
-echo Usage: %0 [add^|remove]
-exit /b 1
+powershell -NoProfile -Command "$action = $env:ACTION.ToLowerInvariant(); $root = $env:ROOT_DIR.TrimEnd('\'); $targets = @($root, (Join-Path $root 'tools')); $current = [Environment]::GetEnvironmentVariable('Path', 'Machine'); $parts = @(); if (-not [string]::IsNullOrEmpty($current)) { $parts = @($current.Split(';') | Where-Object { $_ -ne '' }) }; $changed = $false; if ($action -eq 'add') { foreach ($dir in $targets) { $exists = $false; foreach ($p in $parts) { if ($p.TrimEnd('\').Equals($dir.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) { $exists = $true; break } }; if ($exists) { Write-Host ($dir + ' already in path') } else { Write-Host ('Adding to path: ' + $dir); $parts += $dir; $changed = $true } } } elseif ($action -eq 'remove') { foreach ($dir in $targets) { $filtered = @($parts | Where-Object { -not $_.TrimEnd('\').Equals($dir.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase) }); if ($filtered.Count -lt $parts.Count) { Write-Host ('Removing from path: ' + $dir); $parts = $filtered; $changed = $true } else { Write-Host ($dir + ' not found in path') } } }; if ($changed) { try { [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'Machine'); $msg = if ($action -eq 'add') { 'Successfully added Apollo directories to PATH' } else { 'Successfully removed Apollo directories from PATH' }; Write-Host $msg } catch { Write-Host ('Failed to update PATH: ' + $_.Exception.Message); exit 1 } } else { Write-Host 'No changes needed to PATH' }"
+exit /b %ERRORLEVEL%

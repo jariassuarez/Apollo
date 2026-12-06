@@ -38,6 +38,7 @@
   #include <chrono>
   #include <csignal>
   #include <format>
+  #include <mutex>
   #include <string>
   #include <thread>
 
@@ -61,6 +62,8 @@ using namespace std::literals;
 // system_tray namespace
 namespace system_tray {
   static std::atomic tray_initialized = false;
+  static std::mutex tray_mutex;
+  static std::string notification_text_buf;
 
   // Threading variables for all platforms
   static std::thread tray_thread;
@@ -203,13 +206,16 @@ namespace system_tray {
     }
   #endif
 
-    if (tray_init(&tray) < 0) {
-      BOOST_LOG(warning) << "Failed to create system tray"sv;
-      return 1;
-    }
+    {
+      std::lock_guard lg {tray_mutex};
+      if (tray_init(&tray) < 0) {
+        BOOST_LOG(warning) << "Failed to create system tray"sv;
+        return 1;
+      }
 
-    BOOST_LOG(info) << "System tray created"sv;
-    tray_initialized = true;
+      BOOST_LOG(info) << "System tray created"sv;
+      tray_initialized = true;
+    }
     return 0;
   }
 
@@ -228,6 +234,7 @@ namespace system_tray {
   }
 
   int end_tray() {
+    std::lock_guard lg {tray_mutex};
     if (tray_initialized) {
       tray_initialized = false;
       tray_exit();
@@ -236,6 +243,7 @@ namespace system_tray {
   }
 
   void update_tray_playing(std::string app_name) {
+    std::lock_guard lg {tray_mutex};
     if (!tray_initialized) {
       return;
     }
@@ -255,16 +263,21 @@ namespace system_tray {
     snprintf(force_close_msg, std::size(force_close_msg), "Force close [%s]", app_name.c_str());
   #ifdef _WIN32
     strncpy(msg, utf8ToAcp(msg).c_str(), std::size(msg) - 1);
+    msg[std::size(msg) - 1] = '\0';
     strncpy(force_close_msg, utf8ToAcp(force_close_msg).c_str(), std::size(force_close_msg) - 1);
+    force_close_msg[std::size(force_close_msg) - 1] = '\0';
   #endif
-    tray.notification_text = msg;
+    notification_text_buf = msg;
+    tray.notification_text = notification_text_buf.c_str();
     tray.notification_icon = TRAY_ICON_PLAYING;
     tray.tooltip = PROJECT_NAME;
     tray.menu[2].text = force_close_msg;
     tray_update(&tray);
+    tray.notification_text = nullptr;
   }
 
   void update_tray_pausing(std::string app_name) {
+    std::lock_guard lg {tray_mutex};
     if (!tray_initialized) {
       return;
     }
@@ -279,16 +292,20 @@ namespace system_tray {
     snprintf(msg, std::size(msg), "Streaming paused for %s", app_name.c_str());
   #ifdef _WIN32
     strncpy(msg, utf8ToAcp(msg).c_str(), std::size(msg) - 1);
+    msg[std::size(msg) - 1] = '\0';
   #endif
+    notification_text_buf = msg;
     tray.icon = TRAY_ICON_PAUSING;
     tray.notification_title = "Stream Paused";
-    tray.notification_text = msg;
+    tray.notification_text = notification_text_buf.c_str();
     tray.notification_icon = TRAY_ICON_PAUSING;
     tray.tooltip = PROJECT_NAME;
     tray_update(&tray);
+    tray.notification_text = nullptr;
   }
 
   void update_tray_stopped(std::string app_name) {
+    std::lock_guard lg {tray_mutex};
     if (!tray_initialized) {
       return;
     }
@@ -303,18 +320,22 @@ namespace system_tray {
     snprintf(msg, std::size(msg), "Streaming stopped for %s", app_name.c_str());
   #ifdef _WIN32
     strncpy(msg, utf8ToAcp(msg).c_str(), std::size(msg) - 1);
+    msg[std::size(msg) - 1] = '\0';
   #endif
+    notification_text_buf = msg;
     tray.icon = TRAY_ICON;
     tray.notification_icon = TRAY_ICON;
     tray.notification_title = "Application Stopped";
-    tray.notification_text = msg;
+    tray.notification_text = notification_text_buf.c_str();
     tray.tooltip = PROJECT_NAME;
     tray.menu[2].text = TRAY_MSG_NO_APP_RUNNING;
     tray_update(&tray);
+    tray.notification_text = nullptr;
   }
 
   void
   update_tray_launch_error(std::string app_name, int exit_code) {
+    std::lock_guard lg {tray_mutex};
     if (!tray_initialized) {
       return;
     }
@@ -329,20 +350,24 @@ namespace system_tray {
     snprintf(msg, std::size(msg), "Application %s exited too fast with code %d. Click here to terminate the stream.", app_name.c_str(), exit_code);
   #ifdef _WIN32
     strncpy(msg, utf8ToAcp(msg).c_str(), std::size(msg) - 1);
+    msg[std::size(msg) - 1] = '\0';
   #endif
+    notification_text_buf = msg;
     tray.icon = TRAY_ICON;
     tray.notification_icon = TRAY_ICON;
     tray.notification_title = "Launch Error";
-    tray.notification_text = msg;
+    tray.notification_text = notification_text_buf.c_str();
     tray.notification_cb = []() {
       BOOST_LOG(info) << "Force stop from notification"sv;
       proc::proc.terminate();
     };
     tray.tooltip = PROJECT_NAME;
     tray_update(&tray);
+    tray.notification_text = nullptr;
   }
 
   void update_tray_require_pin() {
+    std::lock_guard lg {tray_mutex};
     if (!tray_initialized) {
       return;
     }
@@ -362,10 +387,12 @@ namespace system_tray {
       launch_ui("/pin#PIN");
     };
     tray_update(&tray);
+    tray.notification_text = nullptr;
   }
 
   void
   update_tray_paired(std::string device_name) {
+    std::lock_guard lg {tray_mutex};
     if (!tray_initialized) {
       return;
     }
@@ -379,16 +406,20 @@ namespace system_tray {
     snprintf(msg, std::size(msg), "Device %s paired Succesfully. Please make sure you have access to the device.", device_name.c_str());
   #ifdef _WIN32
     strncpy(msg, utf8ToAcp(msg).c_str(), std::size(msg) - 1);
+    msg[std::size(msg) - 1] = '\0';
   #endif
+    notification_text_buf = msg;
     tray.notification_title = "Device Paired Succesfully";
-    tray.notification_text = msg;
+    tray.notification_text = notification_text_buf.c_str();
     tray.notification_icon = TRAY_ICON;
     tray.tooltip = PROJECT_NAME;
     tray_update(&tray);
+    tray.notification_text = nullptr;
   }
 
   void
   update_tray_client_connected(std::string client_name) {
+    std::lock_guard lg {tray_mutex};
     if (!tray_initialized) {
       return;
     }
@@ -403,12 +434,15 @@ namespace system_tray {
     snprintf(msg, std::size(msg), "%s has connected to the session.", client_name.c_str());
   #ifdef _WIN32
     strncpy(msg, utf8ToAcp(msg).c_str(), std::size(msg) - 1);
+    msg[std::size(msg) - 1] = '\0';
   #endif
+    notification_text_buf = msg;
     tray.notification_title = "Client Connected";
-    tray.notification_text = msg;
+    tray.notification_text = notification_text_buf.c_str();
     tray.notification_icon = TRAY_ICON;
     tray.tooltip = PROJECT_NAME;
     tray_update(&tray);
+    tray.notification_text = nullptr;
   }
 
   // Threading functions available on all platforms

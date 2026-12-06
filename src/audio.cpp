@@ -93,6 +93,7 @@ namespace audio {
     // Encoding takes place on this thread
     platf::adjust_thread_priority(platf::thread_priority_e::high);
 
+    int opus_error = OPUS_OK;
     opus_t opus {opus_multistream_encoder_create(
       stream.sampleRate,
       stream.channelCount,
@@ -100,8 +101,14 @@ namespace audio {
       stream.coupledStreams,
       stream.mapping,
       OPUS_APPLICATION_RESTRICTED_LOWDELAY,
-      nullptr
+      &opus_error
     )};
+
+    if (!opus) {
+      BOOST_LOG(error) << "Couldn't create Opus encoder: "sv << opus_strerror(opus_error);
+      packets->stop();
+      return;
+    }
 
     opus_multistream_encoder_ctl(opus.get(), OPUS_SET_BITRATE(stream.bitrate));
     opus_multistream_encoder_ctl(opus.get(), OPUS_SET_VBR(0));

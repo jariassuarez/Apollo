@@ -46,8 +46,11 @@ export default {
     console.log("Header mounted!")
   },
   mounted() {
-    let el = document.querySelector("a[href='" + document.location.pathname + "']");
-    if (el) el.classList.add("active")
+    document.querySelectorAll("nav a.nav-link").forEach((el) => {
+      if (el.pathname === document.location.pathname) {
+        el.classList.add("active");
+      }
+    });
   }
 }
 </script>

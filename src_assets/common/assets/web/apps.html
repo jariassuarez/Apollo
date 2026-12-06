@@ -137,7 +137,7 @@
               <button class="btn btn-warning" :disabled="actionDisabled" @click="closeApp()" v-if="currentApp === app.uuid">
                 <i class="fas fa-stop"></i>
               </button>
-              <a class="btn btn-success" :disabled="actionDisabled" @click.prevent="launchApp(event, app)" :href="'art://launch?host_uuid=' + hostUUID + '&host_name=' + hostName + '&app_uuid=' + app.uuid + '&app_name=' + app.name" v-else>
+              <a class="btn btn-success" :disabled="actionDisabled" @click.prevent="launchApp($event, app)" :href="getLaunchUrl(app)" v-else>
                 <i class="fas fa-play"></i>
               </a>
             </td>
@@ -183,7 +183,7 @@
                       </div>
                     </div>
                   </div>
-                  <div v-for="(cover,i) in coverCandidates" :key="'i'" class="col-12 col-sm-6 col-lg-4 mb-3"
+                  <div v-for="(cover,i) in coverCandidates" :key="cover.key" class="col-12 col-sm-6 col-lg-4 mb-3"
                     @click="useCover(cover)">
                     <div class="cover-container result">
                       <img class="rounded" :src="cover.url" />
@@ -638,13 +638,9 @@
         this.listReordered = true;
       },
       alphabetizeApps() {
-        let orderStat = 0;
-        this.apps.sort((a, b) => {
-          const result = a.name.localeCompare(b.name);
-          orderStat += result;
-          return result;
-        });
-        this.listReordered = orderStat !== this.apps.length - 1;
+        const beforeOrder = this.apps.map(a => a.uuid);
+        this.apps.sort((a, b) => a.name.localeCompare(b.name));
+        this.listReordered = this.apps.some((a, i) => a.uuid !== beforeOrder[i]);
         if (!this.listReordered) {
           alert(this.$t('apps.already_ordered'));
         }
@@ -695,15 +691,21 @@
         });
       },
       newApp() {
-        this.editForm = Object.assign({}, newApp);
+        this.editForm = JSON.parse(JSON.stringify(newApp));
         this.showEditForm = true;
+      },
+      getLaunchUrl(app) {
+        return 'art://launch?host_uuid=' + encodeURIComponent(this.hostUUID || '')
+          + '&host_name=' + encodeURIComponent(this.hostName || '')
+          + '&app_uuid=' + encodeURIComponent(app.uuid || '')
+          + '&app_name=' + encodeURIComponent(app.name || '');
       },
       launchApp(event, app) {
         const isLocalHost = ['localhost', '127.0.0.1', '[::1]'].indexOf(location.hostname) >= 0
 
         if (!isLocalHost && confirm(this.$t('apps.launch_local_client'))) {
           const link = document.createElement('a');
-          link.href = event.target.href;
+          link.href = event.currentTarget ? event.currentTarget.href : this.getLaunchUrl(app);
           link.click();
           return;
         }
@@ -743,7 +745,7 @@
           .then((r) => r.json())
           .then((r) => {
             if (!r.status) {
-              alert("apps.close_failed")
+              alert(this.$t("apps.close_failed"))
             }
           })
           .finally(() => {
@@ -753,7 +755,7 @@
         }
       },
       editApp(app) {
-        this.editForm = Object.assign({}, newApp, JSON.parse(JSON.stringify(app)));
+        this.editForm = Object.assign(JSON.parse(JSON.stringify(newApp)), JSON.parse(JSON.stringify(app)));
         this.showEditForm = true;
       },
       exportLauncherFile(app) {
@@ -915,7 +917,8 @@
         if (!this.editForm.name) {
           return;
         }
-        this.editForm["exit-timeout"] = parseInt(this.editForm["exit-timeout"]) || 5
+        const t = parseInt(this.editForm["exit-timeout"], 10);
+        this.editForm["exit-timeout"] = Number.isNaN(t) ? 5 : t;
         this.editForm["scale-factor"] = parseInt(this.editForm["scale-factor"]) || 100
         this.editForm["image-path"] = this.editForm["image-path"].toString().trim().replace(/"/g, '');
         delete this.editForm.id;

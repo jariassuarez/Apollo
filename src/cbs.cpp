@@ -39,6 +39,14 @@ namespace cbs {
     }
 
     frag_t &operator=(frag_t &&o) {
+      if (this == &o) {
+        return *this;
+      }
+
+      if (data || units) {
+        ff_cbs_fragment_free(this);
+      }
+
       std::copy((std::uint8_t *) &o, (std::uint8_t *) (&o + 1), (std::uint8_t *) this);
 
       o.data = nullptr;
@@ -81,7 +89,9 @@ namespace cbs {
 
   util::buffer_t<std::uint8_t> write(std::uint8_t nal, void *uh, AVCodecID codec_id) {
     cbs::ctx_t cbs_ctx;
-    ff_cbs_init(&cbs_ctx, codec_id, nullptr);
+    if (ff_cbs_init(&cbs_ctx, codec_id, nullptr)) {
+      return {};
+    }
 
     return write(cbs_ctx, nal, uh, codec_id);
   }
@@ -103,6 +113,9 @@ namespace cbs {
     }
 
     auto sps_p = ((CodedBitstreamH264Context *) ctx->priv_data)->active_sps;
+    if (!sps_p) {
+      return {};
+    }
 
     // This is a very large struct that cannot safely be stored on the stack
     auto sps = std::make_unique<H264RawSPS>(*sps_p);
@@ -134,7 +147,9 @@ namespace cbs {
     vui.max_dec_frame_buffering = sps->max_num_ref_frames;
 
     cbs::ctx_t write_ctx;
-    ff_cbs_init(&write_ctx, AV_CODEC_ID_H264, nullptr);
+    if (ff_cbs_init(&write_ctx, AV_CODEC_ID_H264, nullptr)) {
+      return {};
+    }
 
     return h264_t {
       write(write_ctx, sps->nal_unit_header.nal_unit_type, (void *) &sps->nal_unit_header, AV_CODEC_ID_H264),
@@ -160,6 +175,9 @@ namespace cbs {
 
     auto vps_p = ((CodedBitstreamH265Context *) ctx->priv_data)->active_vps;
     auto sps_p = ((CodedBitstreamH265Context *) ctx->priv_data)->active_sps;
+    if (!vps_p || !sps_p) {
+      return {};
+    }
 
     // These are very large structs that cannot safely be stored on the stack
     auto sps = std::make_unique<H265RawSPS>(*sps_p);
@@ -199,7 +217,9 @@ namespace cbs {
     vui.log2_max_mv_length_vertical = 15;
 
     cbs::ctx_t write_ctx;
-    ff_cbs_init(&write_ctx, AV_CODEC_ID_H265, nullptr);
+    if (ff_cbs_init(&write_ctx, AV_CODEC_ID_H265, nullptr)) {
+      return {};
+    }
 
     return hevc_t {
       nal_t {
@@ -238,13 +258,19 @@ namespace cbs {
     if (codec_id == AV_CODEC_ID_H264) {
       auto h264 = (CodedBitstreamH264Context *) ctx->priv_data;
 
-      if (!h264->active_sps->vui_parameters_present_flag) {
+      if (!h264->active_sps || !h264->active_sps->vui_parameters_present_flag) {
         return false;
       }
 
       return true;
     }
 
-    return ((CodedBitstreamH265Context *) ctx->priv_data)->active_sps->vui_parameters_present_flag;
+    if (codec_id == AV_CODEC_ID_H265) {
+      auto h265 = (CodedBitstreamH265Context *) ctx->priv_data;
+
+      return h265->active_sps && h265->active_sps->vui_parameters_present_flag;
+    }
+
+    return false;
   }
 }  // namespace cbs

@@ -376,7 +376,7 @@
 
   const cmdTpl = {
     cmd: '',
-    elevated: 'false'
+    elevated: false
   }
 
   let app = createApp({
@@ -388,7 +388,7 @@
     data,
     computed: {
       deepLink() {
-        return encodeURI(`art://${this.hostAddr}:${this.hostPort}?pin=${this.otp}&passphrase=${this.passphrase}&name=${this.hostName}`);
+        return `art://${this.hostAddr}:${this.hostPort}?pin=${encodeURIComponent(this.otp)}&passphrase=${encodeURIComponent(this.passphrase)}&name=${encodeURIComponent(this.hostName)}`;
       },
       canSaveHost() {
         return !!(this.hostAddr && this.hostPort);
@@ -400,8 +400,8 @@
     methods: {
       switchTab(currentTab) {
         location.hash = currentTab;
-        const clients = this.clients;
-        Object.assign(this, data(), { clients });
+        const { clients, platform } = this;
+        Object.assign(this, data(), { clients, platform });
         hostInfoCache = null;
         clearTimeout(resetOTPTimeout);
       },
@@ -477,7 +477,8 @@
             Object.assign(this, hostInfoCache);
           } else {
             this.hostAddr = resp.ip
-            this.hostPort = parseInt(location.port, 10) - 1
+            const webPort = parseInt(location.port, 10);
+            this.hostPort = Number.isNaN(webPort) ? 47989 : webPort - 1;
 
             if (!isLocalHost) {
               this.hostAddr = location.hostname
@@ -491,7 +492,10 @@
 
             if (resetOTPTimeout !== null) clearTimeout(resetOTPTimeout)
             resetOTPTimeout = setTimeout(() => {
+              const { clients, platform } = this;
               Object.assign(this, data(), {
+                clients,
+                platform,
                 otp: this.i18n.t('pin.otp_expired'),
                 otpMessage: this.i18n.t('pin.otp_expired_msg')
               })
@@ -662,12 +666,21 @@
         })
           .then((r) => r.json())
           .then((r) => {
-            this.unpairAllPressed = false;
             this.unpairAllStatus = r.status;
             setTimeout(() => {
               this.unpairAllStatus = null;
             }, 5000);
             this.refreshClients();
+          })
+          .catch((e) => {
+            console.error(e);
+            this.unpairAllStatus = false;
+            setTimeout(() => {
+              this.unpairAllStatus = null;
+            }, 5000);
+          })
+          .finally(() => {
+            this.unpairAllPressed = false;
           });
       },
       unpairSingle(uuid) {
@@ -688,7 +701,12 @@
           this.cancelEdit(currentEditingClient);
         }
         fetch("./api/clients/list", { credentials: 'include' })
-          .then((response) => response.json())
+          .then((response) => {
+            if (!response.ok) {
+              throw new Error(`HTTP ${response.status}`);
+            }
+            return response.json();
+          })
           .then((response) => {
             if (response.status && response.named_certs && response.named_certs.length) {
               this.platform = response.platform
@@ -725,8 +743,7 @@
             }
           })
           .catch(e => {
-            console.error(e)
-            location.reload();
+            console.error("Failed to refresh clients:", e);
           });
       },
     }

@@ -86,15 +86,21 @@ namespace gl {
   }
 
   std::string shader_t::err_str() {
-    int length;
+    int length = 0;
     ctx.GetShaderiv(handle(), GL_INFO_LOG_LENGTH, &length);
+    if (length <= 0) {
+      return {};
+    }
 
     std::string string;
     string.resize(length);
 
     ctx.GetShaderInfoLog(handle(), length, &length, string.data());
+    if (length <= 0) {
+      return {};
+    }
 
-    string.resize(length - 1);
+    string.resize(length);
 
     return string;
   }
@@ -162,15 +168,21 @@ namespace gl {
   }
 
   std::string program_t::err_str() {
-    int length;
+    int length = 0;
     ctx.GetProgramiv(handle(), GL_INFO_LOG_LENGTH, &length);
+    if (length <= 0) {
+      return {};
+    }
 
     std::string string;
     string.resize(length);
 
-    ctx.GetShaderInfoLog(handle(), length, &length, string.data());
+    ctx.GetProgramInfoLog(handle(), length, &length, string.data());
+    if (length <= 0) {
+      return {};
+    }
 
-    string.resize(length - 1);
+    string.resize(length);
 
     return string;
   }
@@ -356,8 +368,8 @@ namespace egl {
     // native_display.left() equals native_display.right()
     display_t display = eglGetPlatformDisplay(egl_platform, native_display_p, nullptr);
 
-    if (fail()) {
-      BOOST_LOG(error) << "Couldn't open EGL display: ["sv << util::hex(eglGetError()).to_string_view() << ']';
+    if (auto err = eglGetError(); err != EGL_SUCCESS) {
+      BOOST_LOG(error) << "Couldn't open EGL display: ["sv << util::hex(err).to_string_view() << ']';
       return nullptr;
     }
 
@@ -399,9 +411,9 @@ namespace egl {
       EGL_NONE
     };
 
-    int count;
+    int count = 0;
     EGLConfig conf;
-    if (!eglChooseConfig(display, conf_attr, &conf, 1, &count)) {
+    if (!eglChooseConfig(display, conf_attr, &conf, 1, &count) || count < 1) {
       BOOST_LOG(error) << "Couldn't set config attributes: ["sv << util::hex(eglGetError()).to_string_view() << ']';
       return std::nullopt;
     }
@@ -418,8 +430,8 @@ namespace egl {
     };
 
     ctx_t ctx {display, eglCreateContext(display, conf, EGL_NO_CONTEXT, attr)};
-    if (fail()) {
-      BOOST_LOG(error) << "Couldn't create EGL context: ["sv << util::hex(eglGetError()).to_string_view() << ']';
+    if (auto err = eglGetError(); err != EGL_SUCCESS) {
+      BOOST_LOG(error) << "Couldn't create EGL context: ["sv << util::hex(err).to_string_view() << ']';
       return std::nullopt;
     }
 
@@ -580,8 +592,8 @@ namespace egl {
 
     GLenum attachment = GL_COLOR_ATTACHMENT0;
     gl::ctx.DrawBuffers(1, &attachment);
-    const GLuint rgb_black[] = {0, 0, 0, 0};
-    gl::ctx.ClearBufferuiv(GL_COLOR, 0, rgb_black);
+    const GLfloat rgb_black[] = {0.0f, 0.0f, 0.0f, 0.0f};
+    gl::ctx.ClearBufferfv(GL_COLOR, 0, rgb_black);
 
     gl_drain_errors;
 

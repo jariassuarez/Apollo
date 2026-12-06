@@ -174,14 +174,24 @@ namespace task_pool_util {
       }
 
       // smaller time goes to the back
-      auto prev = it - 1;
-      while (it > _timer_tasks.cbegin()) {
+      while (it > _timer_tasks.begin()) {
+        auto prev = it - 1;
         if (std::get<0>(*it) > std::get<0>(*prev)) {
           std::swap(*it, *prev);
+          it = prev;
+        } else {
+          break;
         }
+      }
 
-        --prev;
-        --it;
+      while (it + 1 < _timer_tasks.end()) {
+        auto next = it + 1;
+        if (std::get<0>(*it) < std::get<0>(*next)) {
+          std::swap(*it, *next);
+          it = next;
+        } else {
+          break;
+        }
       }
     }
 
@@ -213,7 +223,9 @@ namespace task_pool_util {
         return std::nullopt;
       }
 
-      return std::move(*pos);
+      auto task = std::move(*pos);
+      _timer_tasks.erase(pos);
+      return task;
     }
 
     std::optional<__task> pop() {

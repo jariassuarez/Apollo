@@ -57,12 +57,25 @@ class ApolloVersion {
     if (!this.versionParts || !otherVersionParts) {
       return false;
     }
-    for (let i = 0; i < Math.min(checkIncremental && 4 || 3, this.versionParts.length, otherVersionParts.length); i++) {
+    const mainLen = Math.min(3, this.versionParts.length, otherVersionParts.length);
+    for (let i = 0; i < mainLen; i++) {
       if (this.versionParts[i] > otherVersionParts[i]) {
         return true;
       } else if (this.versionParts[i] < otherVersionParts[i]) {
         return false;
       }
+    }
+
+    const thisHasPre = this.versionParts.length > 3;
+    const otherHasPre = otherVersionParts.length > 3;
+    if (!thisHasPre && otherHasPre) {
+      return true;
+    }
+    if (thisHasPre && !otherHasPre) {
+      return false;
+    }
+    if (checkIncremental && thisHasPre && otherHasPre) {
+      return this.versionParts[3] > otherVersionParts[3];
     }
     return false;
   }

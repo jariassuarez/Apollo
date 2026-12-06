@@ -3,10 +3,12 @@
  * @brief Definitions for the main entry point for Sunshine.
  */
 // standard includes
+#include <atomic>
 #include <codecvt>
 #include <csignal>
 #include <fstream>
 #include <iostream>
+#include <thread>
 
 // local includes
 #include "confighttp.h"
@@ -36,17 +38,10 @@ extern "C" {
 
 using namespace std::literals;
 
-std::map<int, std::function<void()>> signal_handlers;
+volatile std::sig_atomic_t received_signal = 0;
 
 void on_signal_forwarder(int sig) {
-  signal_handlers.at(sig)();
-}
-
-template<class FN>
-void on_signal(int sig, FN &&fn) {
-  signal_handlers.emplace(sig, std::forward<FN>(fn));
-
-  std::signal(sig, on_signal_forwarder);
+  received_signal = sig;
 }
 
 std::map<std::string_view, std::function<int(const char *name, int argc, char **argv)>> cmd_to_func {
@@ -223,19 +218,19 @@ int main(int argc, char *argv[]) {
   SetProcessShutdownParameters(0x100, SHUTDOWN_NORETRY);
 
   // We must create a hidden window to receive shutdown notifications since we load gdi32.dll
-  std::promise<HWND> session_monitor_hwnd_promise;
-  auto session_monitor_hwnd_future = session_monitor_hwnd_promise.get_future();
-  std::promise<void> session_monitor_join_thread_promise;
-  auto session_monitor_join_thread_future = session_monitor_join_thread_promise.get_future();
+  auto session_monitor_hwnd_promise = std::make_shared<std::promise<HWND>>();
+  auto session_monitor_hwnd_future = session_monitor_hwnd_promise->get_future();
+  auto session_monitor_join_thread_promise = std::make_shared<std::promise<void>>();
+  auto session_monitor_join_thread_future = session_monitor_join_thread_promise->get_future();
 
-  std::thread session_monitor_thread([&]() {
-    session_monitor_join_thread_promise.set_value_at_thread_exit();
+  std::thread session_monitor_thread([session_monitor_hwnd_promise, session_monitor_join_thread_promise]() {
+    session_monitor_join_thread_promise->set_value_at_thread_exit();
 
     WNDCLASSA wnd_class {};
     wnd_class.lpszClassName = "SunshineSessionMonitorClass";
     wnd_class.lpfnWndProc = SessionMonitorWindowProc;
     if (!RegisterClassA(&wnd_class)) {
-      session_monitor_hwnd_promise.set_value(nullptr);
+      session_monitor_hwnd_promise->set_value(nullptr);
       BOOST_LOG(error) << "Failed to register session monitor window class"sv << std::endl;
       return;
     }
@@ -255,7 +250,7 @@ int main(int argc, char *argv[]) {
       nullptr
     );
 
-    session_monitor_hwnd_promise.set_value(wnd);
+    session_monitor_hwnd_promise->set_value(wnd);
 
     if (!wnd) {
       BOOST_LOG(error) << "Failed to create session monitor window"sv << std::endl;
@@ -297,35 +292,53 @@ int main(int argc, char *argv[]) {
 
   // Create signal handler after logging has been initialized
   auto shutdown_event = mail::man->event<bool>(mail::shutdown);
-  on_signal(SIGINT, [&force_shutdown, &display_device_deinit_guard, shutdown_event]() {
-    BOOST_LOG(info) << "Interrupt handler called"sv;
+  std::signal(SIGINT, on_signal_forwarder);
+  std::signal(SIGTERM, on_signal_forwarder);
 
-    auto task = []() {
-      BOOST_LOG(fatal) << "10 seconds passed, yet Sunshine's still running: Forcing shutdown"sv;
-      logging::log_flush();
-      lifetime::debug_trap();
-    };
+  std::atomic<bool> stop_signal_watcher {false};
+  std::thread signal_watcher_thread([&force_shutdown, &display_device_deinit_guard, shutdown_event, &stop_signal_watcher]() {
+    while (!stop_signal_watcher.load(std::memory_order_relaxed)) {
+      int sig = received_signal;
+      if (sig != 0) {
+        received_signal = 0;
+        if (sig == SIGINT) {
+          BOOST_LOG(info) << "Interrupt handler called"sv;
 
-    proc::proc.terminate();
+          auto task = []() {
+            BOOST_LOG(fatal) << "10 seconds passed, yet Sunshine's still running: Forcing shutdown"sv;
+            logging::log_flush();
+            lifetime::debug_trap();
+          };
 
-    force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
+          proc::proc.terminate();
 
-    shutdown_event->raise(true);
-    display_device_deinit_guard = nullptr;
+          force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
+
+          shutdown_event->raise(true);
+          display_device_deinit_guard = nullptr;
+        } else if (sig == SIGTERM) {
+          BOOST_LOG(info) << "Terminate handler called"sv;
+
+          auto task = []() {
+            BOOST_LOG(fatal) << "10 seconds passed, yet Sunshine's still running: Forcing shutdown"sv;
+            logging::log_flush();
+            lifetime::debug_trap();
+          };
+          force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
+
+          shutdown_event->raise(true);
+          display_device_deinit_guard = nullptr;
+        }
+        break;
+      }
+      std::this_thread::sleep_for(50ms);
+    }
   });
-
-  on_signal(SIGTERM, [&force_shutdown, &display_device_deinit_guard, shutdown_event]() {
-    BOOST_LOG(info) << "Terminate handler called"sv;
-
-    auto task = []() {
-      BOOST_LOG(fatal) << "10 seconds passed, yet Sunshine's still running: Forcing shutdown"sv;
-      logging::log_flush();
-      lifetime::debug_trap();
-    };
-    force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
-
-    shutdown_event->raise(true);
-    display_device_deinit_guard = nullptr;
+  auto signal_watcher_guard = util::fail_guard([&stop_signal_watcher, &signal_watcher_thread]() {
+    stop_signal_watcher.store(true, std::memory_order_relaxed);
+    if (signal_watcher_thread.joinable()) {
+      signal_watcher_thread.join();
+    }
   });
 
 #ifdef _WIN32

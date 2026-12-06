@@ -375,6 +375,7 @@ function install_cuda() {
     local patch_dir="${script_dir}/../packaging/linux/patches/${architecture}"
     if [ -d "$patch_dir" ]; then
       for patch in "$patch_dir"/*.patch; do
+        [ -e "$patch" ] || continue
         echo "Applying patch: $patch"
         patch -p2 \
           --backup \
@@ -444,7 +445,7 @@ function run_step_deps() {
 
   # reload the environment
   # shellcheck source=/dev/null
-  source ~/.bashrc
+  [ -f ~/.bashrc ] && source ~/.bashrc || true
 
   #set gcc version based on distros
   if [ "$distro" == "arch" ]; then
@@ -553,13 +554,13 @@ function run_step_cmake() {
 
   # Publisher metadata
   if [ -n "$publisher_name" ]; then
-    cmake_args+=("-DSUNSHINE_PUBLISHER_NAME='${publisher_name}'")
+    cmake_args+=("-DSUNSHINE_PUBLISHER_NAME=${publisher_name}")
   fi
   if [ -n "$publisher_website" ]; then
-    cmake_args+=("-DSUNSHINE_PUBLISHER_WEBSITE='${publisher_website}'")
+    cmake_args+=("-DSUNSHINE_PUBLISHER_WEBSITE=${publisher_website}")
   fi
   if [ -n "$publisher_issue_url" ]; then
-    cmake_args+=("-DSUNSHINE_PUBLISHER_ISSUE_URL='${publisher_issue_url}'")
+    cmake_args+=("-DSUNSHINE_PUBLISHER_ISSUE_URL=${publisher_issue_url}")
   fi
 
   # Handle doxygen docs flag
@@ -748,6 +749,15 @@ elif grep -q "Ubuntu 24.04" /etc/os-release; then
 elif grep -q "Ubuntu 25.04" /etc/os-release; then
   distro="ubuntu"
   version="25.04"
+  package_update_command="${sudo_cmd} apt-get update"
+  package_install_command="${sudo_cmd} apt-get install -y"
+  cuda_version="12.9.1"
+  cuda_build="575.57.08"
+  gcc_version="14"
+  nvm_node=0
+elif grep -q "Ubuntu 26.04" /etc/os-release; then
+  distro="ubuntu"
+  version="26.04"
   package_update_command="${sudo_cmd} apt-get update"
   package_install_command="${sudo_cmd} apt-get install -y"
   cuda_version="12.9.1"

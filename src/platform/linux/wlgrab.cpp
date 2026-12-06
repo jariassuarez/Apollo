@@ -50,6 +50,11 @@ namespace wl {
         return -1;
       }
 
+      if (interface.monitors.empty()) {
+        BOOST_LOG(error) << "No Wayland monitors found"sv;
+        return -1;
+      }
+
       auto monitor = interface.monitors[0].get();
 
       if (!display_name.empty()) {
@@ -94,6 +99,7 @@ namespace wl {
       do {
         auto remaining_time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(to - std::chrono::steady_clock::now());
         if (remaining_time_ms.count() < 0 || !display.dispatch(remaining_time_ms)) {
+          dmabuf.cancel();
           return platf::capture_e::timeout;
         }
       } while (dmabuf.status == dmabuf_t::WAITING);

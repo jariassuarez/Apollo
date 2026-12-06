@@ -9,6 +9,7 @@
 #endif
 // standard includes
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -53,6 +54,7 @@ namespace proc {
   namespace pt = boost::property_tree;
 
   proc_t proc;
+  static std::recursive_mutex proc_mutex;
 
   int input_only_app_id = -1;
   std::string input_only_app_id_str;
@@ -163,6 +165,7 @@ namespace proc {
   }
 
   void proc_t::launch_input_only() {
+    std::lock_guard lg {proc_mutex};
     _app_id = input_only_app_id;
     _app_name = "Remote Input";
     _app.uuid = REMOTE_INPUT_UUID;
@@ -176,6 +179,7 @@ namespace proc {
   }
 
   int proc_t::execute(const ctx_t& app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+    std::lock_guard lg {proc_mutex};
     if (_app_id == input_only_app_id) {
       terminate(false, false);
       std::this_thread::sleep_for(1s);
@@ -453,6 +457,8 @@ namespace proc {
         if (!(_app.cmd.empty() && ec == std::errc::permission_denied)) {
           return -1;
         }
+        ec.clear();
+        continue;
       }
 
       child.wait();
@@ -496,7 +502,7 @@ namespace proc {
     _app_launch_time = std::chrono::steady_clock::now();
 
   #ifdef _WIN32
-    auto resetHDRThread = std::thread([this, enable_hdr = launch_session->enable_hdr]{
+    auto resetHDRThread = std::thread([this, alive = _alive, enable_hdr = launch_session->enable_hdr]{
       // Windows doesn't seem to be able to set HDR correctly when a display is just connected / changed resolution,
       // so we have tooggle HDR for the virtual display manually after a delay.
       auto retryInterval = 200ms;
@@ -510,7 +516,18 @@ namespace proc {
       }
 
       retryInterval = 200ms;
-      while (this->display_name.empty()) {
+      std::string currentDisplay;
+      while (true) {
+        {
+          std::lock_guard lg {proc_mutex};
+          if (!*alive) {
+            return;
+          }
+          if (!this->display_name.empty()) {
+            currentDisplay = this->display_name;
+            break;
+          }
+        }
         if (retryInterval > 2s) {
           BOOST_LOG(warning) << "Not getting current display in time! HDR will not be toggled.";
           return;
@@ -520,14 +537,21 @@ namespace proc {
       }
 
       // We should have got the actual streaming display by now
-      std::string currentDisplay = this->display_name;
       auto currentDisplayW = platf::from_utf8(currentDisplay);
 
-      initial_hdr = VDISPLAY::getDisplayHDRByName(currentDisplayW.c_str());
+      bool hdr_state = VDISPLAY::getDisplayHDRByName(currentDisplayW.c_str());
+      {
+        std::lock_guard lg {proc_mutex};
+        if (!*alive) {
+          return;
+        }
+        this->initial_hdr = hdr_state;
+        if (config::video.dd.hdr_option == config::video_t::dd_t::hdr_option_e::automatic) {
+          this->mode_changed_display = currentDisplay;
+        }
+      }
 
       if (config::video.dd.hdr_option == config::video_t::dd_t::hdr_option_e::automatic) {
-        mode_changed_display = currentDisplay;
-
         // Try turn off HDR whatever
         // As we always have to apply the workaround by turining off HDR first
         VDISPLAY::setDisplayHDRByName(currentDisplayW.c_str(), false);
@@ -539,7 +563,7 @@ namespace proc {
             BOOST_LOG(info) << "HDR enable failed for display " << currentDisplay;
           }
         }
-      } else if (initial_hdr) {
+      } else if (hdr_state) {
         if (VDISPLAY::setDisplayHDRByName(currentDisplayW.c_str(), false) && VDISPLAY::setDisplayHDRByName(currentDisplayW.c_str(), true)) {
           BOOST_LOG(info) << "HDR toggled successfully for display " << currentDisplay;
         } else {
@@ -561,6 +585,7 @@ namespace proc {
   }
 
   int proc_t::running() {
+    std::lock_guard lg {proc_mutex};
 #ifndef _WIN32
     // On POSIX OSes, we must periodically wait for our children to avoid
     // them becoming zombies. This must be synchronized carefully with
@@ -602,6 +627,7 @@ namespace proc {
   }
 
   void proc_t::resume() {
+    std::lock_guard lg {proc_mutex};
     BOOST_LOG(info) << "Session resuming for app [" << _app_name << "].";
 
     if (!_app.state_cmds.empty()) {
@@ -646,6 +672,7 @@ namespace proc {
   }
 
   void proc_t::pause() {
+    std::lock_guard lg {proc_mutex};
     if (!running()) {
       BOOST_LOG(info) << "Session already stopped, do not run pause commands.";
       return;
@@ -704,6 +731,7 @@ namespace proc {
   }
 
   void proc_t::terminate(bool immediate, bool needs_refresh) {
+    std::lock_guard lg {proc_mutex};
     std::error_code ec;
     placebo = false;
 
@@ -731,6 +759,8 @@ namespace proc {
 
       if (ec) {
         BOOST_LOG(warning) << "System: "sv << ec.message();
+        ec.clear();
+        continue;
       }
 
       child.wait();
@@ -814,11 +844,8 @@ namespace proc {
     }
   }
 
-  const std::vector<ctx_t> &proc_t::get_apps() const {
-    return _apps;
-  }
-
-  std::vector<ctx_t> &proc_t::get_apps() {
+  std::vector<ctx_t> proc_t::get_apps() const {
+    std::lock_guard lg {proc_mutex};
     return _apps;
   }
 
@@ -827,27 +854,46 @@ namespace proc {
   // Returns default image if image configuration is not set.
   // Returns http content-type header compatible image type.
   std::string proc_t::get_app_image(int app_id) {
-    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
-      return app.id == std::to_string(app_id);
-    });
-    auto app_image_path = iter == _apps.end() ? std::string() : iter->image_path;
+    std::string app_image_path;
+    {
+      std::lock_guard lg {proc_mutex};
+      auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto &app) {
+        return app.id == std::to_string(app_id);
+      });
+      app_image_path = iter == _apps.end() ? std::string() : iter->image_path;
+    }
 
     return validate_app_image_path(app_image_path);
   }
 
   std::string proc_t::get_last_run_app_name() {
+    std::lock_guard lg {proc_mutex};
     return _app_name;
   }
 
   std::string proc_t::get_running_app_uuid() {
+    std::lock_guard lg {proc_mutex};
     return _app.uuid;
   }
 
   boost::process::environment proc_t::get_env() {
+    std::lock_guard lg {proc_mutex};
     return _env;
   }
 
+  void proc_t::update_from(proc_t &&other) {
+    std::lock_guard lg {proc_mutex};
+    _env = std::move(other._env);
+    _apps = std::move(other._apps);
+  }
+
   proc_t::~proc_t() {
+    {
+      std::lock_guard lg {proc_mutex};
+      if (_alive) {
+        *_alive = false;
+      }
+    }
     // It's not safe to call terminate() here because our proc_t is a static variable
     // that may be destroyed after the Boost loggers have been destroyed. Instead,
     // we return a deinit_t to main() to handle termination when we're exiting.
@@ -859,22 +905,22 @@ namespace proc {
   std::string_view::iterator find_match(std::string_view::iterator begin, std::string_view::iterator end) {
     int stack = 0;
 
-    --begin;
-    do {
-      ++begin;
+    while (begin != end) {
       switch (*begin) {
         case '(':
           ++stack;
           break;
         case ')':
           --stack;
+          break;
       }
-    } while (begin != end && stack != 0);
-
-    if (begin == end) {
-      throw std::out_of_range("Missing closing bracket \')\'");
+      if (stack == 0) {
+        return begin;
+      }
+      ++begin;
     }
-    return begin;
+
+    throw std::out_of_range("Missing closing bracket \')\'");
   }
 
   std::string parse_env_val(boost::process::v1::native_environment &env, const std::string_view &val_raw) {
@@ -1034,8 +1080,8 @@ namespace proc {
     auto input_with_index = ss.str();
 
     // CRC32 then truncate to signed 32-bit range due to client limitations
-    auto id_no_index = std::to_string(abs((int32_t) calculate_crc32(input_no_index)));
-    auto id_with_index = std::to_string(abs((int32_t) calculate_crc32(input_with_index)));
+    auto id_no_index = std::to_string(static_cast<int32_t>(calculate_crc32(input_no_index) & 0x7FFFFFFF));
+    auto id_with_index = std::to_string(static_cast<int32_t>(calculate_crc32(input_with_index) & 0x7FFFFFFF));
 
     return std::make_tuple(id_no_index, id_with_index);
   }
@@ -1583,7 +1629,7 @@ namespace proc {
     auto proc_opt = proc::parse(file_name);
 
     if (proc_opt) {
-      proc = std::move(*proc_opt);
+      proc.update_from(std::move(*proc_opt));
     }
   }
 }  // namespace proc

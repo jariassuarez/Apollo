@@ -258,6 +258,8 @@ const KeyCodeMap kKeyCodesMap[] = {
     auto macos_input = ((macos_input_t *) input.get());
     auto event = macos_input->kb_event;
 
+    CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, key);
+
     if (key == kVK_Shift || key == kVK_RightShift ||
         key == kVK_Command || key == kVK_RightCommand ||
         key == kVK_Option || key == kVK_RightOption ||
@@ -287,7 +289,6 @@ const KeyCodeMap kKeyCodesMap[] = {
       CGEventSetType(event, kCGEventFlagsChanged);
       CGEventSetFlags(event, macos_input->kb_flags);
     } else {
-      CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, key);
       CGEventSetType(event, release ? kCGEventKeyUp : kCGEventKeyDown);
     }
 
@@ -364,19 +365,19 @@ const KeyCodeMap kKeyCodesMap[] = {
     CGWarpMouseCursorPosition(location);
   }
 
-  inline CGEventType event_type_mouse(input_t &input) {
+  inline std::pair<CGMouseButton, CGEventType> event_type_mouse(input_t &input) {
     const auto macos_input = static_cast<macos_input_t *>(input.get());
 
-    if (macos_input->mouse_down[0]) {
-      return kCGEventLeftMouseDragged;
+    if (macos_input->mouse_down[kCGMouseButtonLeft]) {
+      return {kCGMouseButtonLeft, kCGEventLeftMouseDragged};
     }
-    if (macos_input->mouse_down[1]) {
-      return kCGEventOtherMouseDragged;
+    if (macos_input->mouse_down[kCGMouseButtonRight]) {
+      return {kCGMouseButtonRight, kCGEventRightMouseDragged};
     }
-    if (macos_input->mouse_down[2]) {
-      return kCGEventRightMouseDragged;
+    if (macos_input->mouse_down[kCGMouseButtonCenter]) {
+      return {kCGMouseButtonCenter, kCGEventOtherMouseDragged};
     }
-    return kCGEventMouseMoved;
+    return {kCGMouseButtonLeft, kCGEventMouseMoved};
   }
 
   void move_mouse(
@@ -387,7 +388,8 @@ const KeyCodeMap kKeyCodesMap[] = {
     const auto current = get_mouse_loc(input);
 
     const auto location = util::point_t {current.x + deltaX, current.y + deltaY};
-    post_mouse(input, kCGMouseButtonLeft, event_type_mouse(input), location, current, 0);
+    const auto [button, event_type] = event_type_mouse(input);
+    post_mouse(input, button, event_type, location, current, 0);
   }
 
   void abs_mouse(
@@ -406,7 +408,8 @@ const KeyCodeMap kKeyCodesMap[] = {
     location.x += display_bounds.origin.x;
     location.y += display_bounds.origin.y;
 
-    post_mouse(input, kCGMouseButtonLeft, event_type_mouse(input), location, get_mouse_loc(input), 0);
+    const auto [button, event_type] = event_type_mouse(input);
+    post_mouse(input, button, event_type, location, get_mouse_loc(input), 0);
   }
 
   void button_mouse(input_t &input, const int button, const bool release) {
@@ -449,15 +452,20 @@ const KeyCodeMap kKeyCodesMap[] = {
   }
 
   void scroll(input_t &input, const int high_res_distance) {
+    if (high_res_distance == 0) {
+      return;
+    }
+
     CGEventRef upEvent = CGEventCreateScrollWheelEvent(
       nullptr,
       kCGScrollEventUnitLine,
-      2,
-      high_res_distance > 0 ? 1 : -1,
-      high_res_distance
+      1,
+      high_res_distance > 0 ? 1 : -1
     );
-    CGEventPost(kCGHIDEventTap, upEvent);
-    CFRelease(upEvent);
+    if (upEvent != nullptr) {
+      CGEventPost(kCGHIDEventTap, upEvent);
+      CFRelease(upEvent);
+    }
   }
 
   void hscroll(input_t &input, int high_res_distance) {
@@ -549,8 +557,13 @@ const KeyCodeMap kKeyCodesMap[] = {
 
     // Input coordinates are based on the virtual resolution not the physical, so we need the scaling factor
     const CGDisplayModeRef mode = CGDisplayCopyDisplayMode(macos_input->display);
-    macos_input->displayScaling = ((CGFloat) CGDisplayPixelsWide(macos_input->display)) / ((CGFloat) CGDisplayModeGetPixelWidth(mode));
-    CFRelease(mode);
+    if (mode != nullptr) {
+      const auto pixel_width = CGDisplayModeGetPixelWidth(mode);
+      macos_input->displayScaling = pixel_width > 0 ? ((CGFloat) CGDisplayPixelsWide(macos_input->display)) / ((CGFloat) pixel_width) : 1.0;
+      CFRelease(mode);
+    } else {
+      macos_input->displayScaling = 1.0;
+    }
 
     macos_input->source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
 
@@ -570,9 +583,15 @@ const KeyCodeMap kKeyCodesMap[] = {
   void freeInput(void *p) {
     const auto *input = static_cast<macos_input_t *>(p);
 
-    CFRelease(input->source);
-    CFRelease(input->kb_event);
-    CFRelease(input->mouse_event);
+    if (input->source != nullptr) {
+      CFRelease(input->source);
+    }
+    if (input->kb_event != nullptr) {
+      CFRelease(input->kb_event);
+    }
+    if (input->mouse_event != nullptr) {
+      CFRelease(input->mouse_event);
+    }
 
     delete input;
   }

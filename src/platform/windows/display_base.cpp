@@ -429,7 +429,7 @@ namespace platf::dxgi {
   }
 
   int display_base_t::init(const ::video::config_t &config, const std::string &display_name) {
-    std::once_flag windows_cpp_once_flag;
+    static std::once_flag windows_cpp_once_flag;
 
     std::call_once(windows_cpp_once_flag, []() {
       DECLARE_HANDLE(DPI_AWARENESS_CONTEXT);
@@ -599,21 +599,22 @@ namespace platf::dxgi {
     {
       const DWORD flags = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
       TOKEN_PRIVILEGES tp;
-      HANDLE token;
+      HANDLE token = nullptr;
       LUID val;
 
-      if (OpenProcessToken(GetCurrentProcess(), flags, &token) &&
-          !!LookupPrivilegeValue(nullptr, SE_INC_BASE_PRIORITY_NAME, &val)) {
-        tp.PrivilegeCount = 1;
-        tp.Privileges[0].Luid = val;
-        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+      if (OpenProcessToken(GetCurrentProcess(), flags, &token)) {
+        if (!!LookupPrivilegeValue(nullptr, SE_INC_BASE_PRIORITY_NAME, &val)) {
+          tp.PrivilegeCount = 1;
+          tp.Privileges[0].Luid = val;
+          tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
 
-        if (!AdjustTokenPrivileges(token, false, &tp, sizeof(tp), nullptr, nullptr)) {
-          BOOST_LOG(warning) << "Could not set privilege to increase GPU priority";
+          if (!AdjustTokenPrivileges(token, false, &tp, sizeof(tp), nullptr, nullptr)) {
+            BOOST_LOG(warning) << "Could not set privilege to increase GPU priority";
+          }
         }
-      }
 
-      CloseHandle(token);
+        CloseHandle(token);
+      }
 
       HMODULE gdi32 = GetModuleHandleA("GDI32");
       if (gdi32) {
@@ -700,7 +701,7 @@ namespace platf::dxgi {
     // Try to reduce latency
     {
       dxgi::dxgi1_t dxgi {};
-      status = device->QueryInterface(IID_IDXGIDevice, (void **) &dxgi);
+      status = device->QueryInterface(IID_IDXGIDevice1, (void **) &dxgi);
       if (FAILED(status)) {
         BOOST_LOG(error) << "Failed to query DXGI interface from device [0x"sv << util::hex(status).to_string_view() << ']';
         return -1;
@@ -947,6 +948,9 @@ namespace platf::dxgi {
   };
 
   const char *display_base_t::dxgi_format_to_string(DXGI_FORMAT format) {
+    if (format < 0 || static_cast<std::size_t>(format) >= std::size(format_str) || format_str[format] == nullptr) {
+      return "UNKNOWN";
+    }
     return format_str[format];
   }
 

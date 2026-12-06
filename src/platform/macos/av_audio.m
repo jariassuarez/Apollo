@@ -40,7 +40,7 @@
     [result addObject:[device localizedName]];
   }
 
-  return result;
+  return [result autorelease];
 }
 
 + (AVCaptureDevice *)findMicrophone:(NSString *)name {
@@ -56,9 +56,22 @@
 - (void)dealloc {
   // make sure we don't process any further samples
   self.audioConnection = nil;
+  if (self.audioCaptureSession != nil) {
+    for (AVCaptureOutput *output in self.audioCaptureSession.outputs) {
+      if ([output isKindOfClass:[AVCaptureAudioDataOutput class]]) {
+        [(AVCaptureAudioDataOutput *) output setSampleBufferDelegate:nil queue:NULL];
+      }
+    }
+    [self.audioCaptureSession stopRunning];
+    [self.audioCaptureSession release];
+    self.audioCaptureSession = nil;
+  }
   // make sure nothing gets stuck on this signal
+  [self.samplesArrivedSignal lock];
   [self.samplesArrivedSignal signal];
+  [self.samplesArrivedSignal unlock];
   [self.samplesArrivedSignal release];
+  self.samplesArrivedSignal = nil;
   TPCircularBufferCleanup(&audioSampleBuffer);
   [super dealloc];
 }
@@ -66,16 +79,19 @@
 - (int)setupMicrophone:(AVCaptureDevice *)device sampleRate:(UInt32)sampleRate frameSize:(UInt32)frameSize channels:(UInt8)channels {
   self.audioCaptureSession = [[AVCaptureSession alloc] init];
 
-  NSError *error;
+  NSError *error = nil;
   AVCaptureDeviceInput *audioInput = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
   if (audioInput == nil) {
+    [self.audioCaptureSession release];
+    self.audioCaptureSession = nil;
     return -1;
   }
 
   if ([self.audioCaptureSession canAddInput:audioInput]) {
     [self.audioCaptureSession addInput:audioInput];
   } else {
-    [audioInput dealloc];
+    [self.audioCaptureSession release];
+    self.audioCaptureSession = nil;
     return -1;
   }
 
@@ -90,28 +106,29 @@
     (NSString *) AVLinearPCMIsNonInterleaved: @NO
   }];
 
-  dispatch_queue_attr_t qos = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INITIATED, DISPATCH_QUEUE_PRIORITY_HIGH);
+  dispatch_queue_attr_t qos = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, DISPATCH_QUEUE_PRIORITY_HIGH);
   dispatch_queue_t recordingQueue = dispatch_queue_create("audioSamplingQueue", qos);
 
   [audioOutput setSampleBufferDelegate:self queue:recordingQueue];
+  dispatch_release(recordingQueue);
 
   if ([self.audioCaptureSession canAddOutput:audioOutput]) {
     [self.audioCaptureSession addOutput:audioOutput];
   } else {
-    [audioInput release];
+    [audioOutput setSampleBufferDelegate:nil queue:NULL];
     [audioOutput release];
+    [self.audioCaptureSession release];
+    self.audioCaptureSession = nil;
     return -1;
   }
 
   self.audioConnection = [audioOutput connectionWithMediaType:AVMediaTypeAudio];
+  self.samplesArrivedSignal = [[NSCondition alloc] init];
+  TPCircularBufferInit(&self->audioSampleBuffer, kBufferLength * channels);
 
   [self.audioCaptureSession startRunning];
 
-  [audioInput release];
   [audioOutput release];
-
-  self.samplesArrivedSignal = [[NSCondition alloc] init];
-  TPCircularBufferInit(&self->audioSampleBuffer, kBufferLength * channels);
 
   return 0;
 }
@@ -121,18 +138,31 @@
          fromConnection:(AVCaptureConnection *)connection {
   if (connection == self.audioConnection) {
     AudioBufferList audioBufferList;
-    CMBlockBufferRef blockBuffer;
+    CMBlockBufferRef blockBuffer = NULL;
 
-    CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sampleBuffer, NULL, &audioBufferList, sizeof(audioBufferList), NULL, NULL, 0, &blockBuffer);
+    OSStatus status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+      sampleBuffer,
+      NULL,
+      &audioBufferList,
+      sizeof(audioBufferList),
+      NULL,
+      NULL,
+      0,
+      &blockBuffer
+    );
 
-    // NSAssert(audioBufferList.mNumberBuffers == 1, @"Expected interleaved PCM format but buffer contained %u streams", audioBufferList.mNumberBuffers);
+    if (status == noErr && audioBufferList.mNumberBuffers >= 1) {
+      AudioBuffer audioBuffer = audioBufferList.mBuffers[0];
 
-    // this is safe, because an interleaved PCM stream has exactly one buffer,
-    // and we don't want to do sanity checks in a performance critical exec path
-    AudioBuffer audioBuffer = audioBufferList.mBuffers[0];
+      [self.samplesArrivedSignal lock];
+      TPCircularBufferProduceBytes(&self->audioSampleBuffer, audioBuffer.mData, audioBuffer.mDataByteSize);
+      [self.samplesArrivedSignal signal];
+      [self.samplesArrivedSignal unlock];
+    }
 
-    TPCircularBufferProduceBytes(&self->audioSampleBuffer, audioBuffer.mData, audioBuffer.mDataByteSize);
-    [self.samplesArrivedSignal signal];
+    if (blockBuffer) {
+      CFRelease(blockBuffer);
+    }
   }
 }
 

@@ -216,6 +216,10 @@ namespace display_device {
           }
 
           if (!trimmed_match_2.empty()) {
+            if (trimmed_match_2.size() > 9) {
+              throw std::out_of_range("Fractional part exceeds 9 digits");
+            }
+
             // We have a decimal point and will have to split it into numerator and denominator.
             // For example:
             //   59.995:
