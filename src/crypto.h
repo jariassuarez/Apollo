@@ -153,7 +153,7 @@ namespace crypto {
     constexpr std::size_t tag_size = 16;
 
     constexpr std::size_t round_to_pkcs7_padded(std::size_t size) {
-      return ((size + 15) / 16) * 16;
+      return ((size / 16) + 1) * 16;
     }
 
     class cipher_t {

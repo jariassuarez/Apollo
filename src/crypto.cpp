@@ -254,7 +254,7 @@ namespace crypto {
       }
 
       EVP_CIPHER_CTX_set_padding(encrypt_ctx.get(), padding);
-      cipher.resize(round_to_pkcs7_padded(plaintext.size()));
+      cipher.resize(padding ? round_to_pkcs7_padded(plaintext.size()) : ((plaintext.size() + 15) / 16) * 16);
 
       int update_outlen, final_outlen;
 
