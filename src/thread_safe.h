@@ -382,15 +382,21 @@ namespace safe {
 
       ptr_t &operator=(const ptr_t &ptr) noexcept {
         if (!ptr.owner) {
-          release();
+          if (owner) {
+            release();
+          }
 
           return *this;
         }
 
-        return *this = std::move(*ptr.owner->ref());
+        return *this = ptr.owner->ref();
       }
 
       ptr_t &operator=(ptr_t &&ptr) noexcept {
+        if (this == &ptr) {
+          return *this;
+        }
+
         if (owner) {
           release();
         }
@@ -440,8 +446,9 @@ namespace safe {
       std::lock_guard lg {_lock};
 
       if (!_count) {
-        new (_object_buf.data()) element_type;
-        if (_construct(*reinterpret_cast<element_type *>(_object_buf.data()))) {
+        auto *obj = new (_object_buf.data()) element_type;
+        if (_construct(*obj)) {
+          obj->~element_type();
           return ptr_t {nullptr};
         }
       }
@@ -455,9 +462,9 @@ namespace safe {
     construct_f _construct;
     destruct_f _destruct;
 
-    std::array<std::uint8_t, sizeof(element_type)> _object_buf;
+    alignas(element_type) std::array<std::uint8_t, sizeof(element_type)> _object_buf;
 
-    std::uint32_t _count;
+    std::uint32_t _count {0};
     std::mutex _lock;
   };
 
