@@ -364,19 +364,19 @@ const KeyCodeMap kKeyCodesMap[] = {
     CGWarpMouseCursorPosition(location);
   }
 
-  inline CGEventType event_type_mouse(input_t &input) {
+  inline std::pair<CGMouseButton, CGEventType> event_type_mouse(input_t &input) {
     const auto macos_input = static_cast<macos_input_t *>(input.get());
 
-    if (macos_input->mouse_down[0]) {
-      return kCGEventLeftMouseDragged;
+    if (macos_input->mouse_down[kCGMouseButtonLeft]) {
+      return {kCGMouseButtonLeft, kCGEventLeftMouseDragged};
     }
-    if (macos_input->mouse_down[1]) {
-      return kCGEventOtherMouseDragged;
+    if (macos_input->mouse_down[kCGMouseButtonRight]) {
+      return {kCGMouseButtonRight, kCGEventRightMouseDragged};
     }
-    if (macos_input->mouse_down[2]) {
-      return kCGEventRightMouseDragged;
+    if (macos_input->mouse_down[kCGMouseButtonCenter]) {
+      return {kCGMouseButtonCenter, kCGEventOtherMouseDragged};
     }
-    return kCGEventMouseMoved;
+    return {kCGMouseButtonLeft, kCGEventMouseMoved};
   }
 
   void move_mouse(
@@ -387,7 +387,8 @@ const KeyCodeMap kKeyCodesMap[] = {
     const auto current = get_mouse_loc(input);
 
     const auto location = util::point_t {current.x + deltaX, current.y + deltaY};
-    post_mouse(input, kCGMouseButtonLeft, event_type_mouse(input), location, current, 0);
+    const auto [button, event_type] = event_type_mouse(input);
+    post_mouse(input, button, event_type, location, current, 0);
   }
 
   void abs_mouse(
@@ -406,7 +407,8 @@ const KeyCodeMap kKeyCodesMap[] = {
     location.x += display_bounds.origin.x;
     location.y += display_bounds.origin.y;
 
-    post_mouse(input, kCGMouseButtonLeft, event_type_mouse(input), location, get_mouse_loc(input), 0);
+    const auto [button, event_type] = event_type_mouse(input);
+    post_mouse(input, button, event_type, location, get_mouse_loc(input), 0);
   }
 
   void button_mouse(input_t &input, const int button, const bool release) {
