@@ -8,9 +8,9 @@
 // standard includes
 #include <filesystem>
 #include <format>
+#include <mutex>
 #include <string>
 #include <utility>
-#include <string>
 
 // lib includes
 #include <boost/asio/ssl/context.hpp>
@@ -64,6 +64,8 @@ namespace nvhttp {
   static std::string otp_passphrase;
   static std::string otp_device_name;
   static std::chrono::time_point<std::chrono::steady_clock> otp_creation_time;
+  static std::recursive_mutex pair_mutex;
+  static std::recursive_mutex client_mutex;
 
   class SunshineHTTPSServer: public SimpleWeb::ServerBase<SunshineHTTPS> {
   public:
@@ -204,6 +206,7 @@ namespace nvhttp {
   }
 
   void save_state() {
+    std::lock_guard lg {client_mutex};
     nlohmann::json root = nlohmann::json::object();
     // If the state file exists, try to read it.
     if (fs::exists(config::nvhttp.file_state)) {
@@ -287,6 +290,7 @@ namespace nvhttp {
   }
 
   void load_state() {
+    std::lock_guard lg {client_mutex};
     if (!fs::exists(config::nvhttp.file_state)) {
       BOOST_LOG(info) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
       http::unique_id = uuid_util::uuid_t::generate().string();
@@ -366,6 +370,7 @@ namespace nvhttp {
   }
 
   void add_authorized_client(const p_named_cert_t& named_cert_p) {
+    std::lock_guard lg {client_mutex};
     client_t &client = client_root;
     client.named_devices.push_back(named_cert_p);
 
@@ -471,6 +476,7 @@ namespace nvhttp {
   }
 
   void remove_session(const pair_session_t &sess) {
+    std::lock_guard lg {pair_mutex};
     map_id_sess.erase(sess.client.uniqueID);
   }
 
@@ -626,18 +632,21 @@ namespace nvhttp {
       }
       named_cert_p->cert = std::move(client.cert);
       named_cert_p->uuid = uuid_util::uuid_t::generate().string();
-      // If the device is the first one paired with the server, assign full permission.
-      if (client_root.named_devices.empty()) {
-        named_cert_p->perm = PERM::_all;
-      } else {
-        named_cert_p->perm = PERM::_default;
+      {
+        std::lock_guard lg {client_mutex};
+        // If the device is the first one paired with the server, assign full permission.
+        if (client_root.named_devices.empty()) {
+          named_cert_p->perm = PERM::_all;
+        } else {
+          named_cert_p->perm = PERM::_default;
+        }
+
+        named_cert_p->enable_legacy_ordering = true;
+        named_cert_p->allow_client_commands = true;
+        named_cert_p->always_use_virtual_display = false;
+
+        add_authorized_client(named_cert_p);
       }
-
-      named_cert_p->enable_legacy_ordering = true;
-      named_cert_p->allow_client_commands = true;
-      named_cert_p->always_use_virtual_display = false;
-
-      add_authorized_client(named_cert_p);
     } else {
       tree.put("root.paired", 0);
       BOOST_LOG(warning) << "Pair attempt failed due to same_hash: " << same_hash << ", verify: " << verify;
@@ -728,6 +737,8 @@ namespace nvhttp {
     }
 
     auto uniqID {get_arg(args, "uniqueid")};
+
+    std::lock_guard lg {pair_mutex};
 
     args_t::const_iterator it;
     if (it = args.find("phrase"); it != std::end(args)) {
@@ -828,9 +839,6 @@ namespace nvhttp {
 
   bool pin(std::string pin, std::string name) {
     pt::ptree tree;
-    if (map_id_sess.empty()) {
-      return false;
-    }
 
     // ensure pin is 4 digits
     if (pin.size() != 4) {
@@ -851,13 +859,22 @@ namespace nvhttp {
       return false;
     }
 
-    auto &sess = std::begin(map_id_sess)->second;
-    auto async_response = std::move(sess.async_insert_pin.response);
-    sess.async_insert_pin.response = std::decay_t<decltype(async_response.left())>();
+    util::Either<resp_http_t, resp_https_t> async_response;
+    bool success = false;
+    {
+      std::lock_guard lg {pair_mutex};
+      if (map_id_sess.empty()) {
+        return false;
+      }
 
-    bool success = getservercert(sess, tree, pin);
-    if (success && !name.empty()) {
-      sess.client.name = name;
+      auto &sess = std::begin(map_id_sess)->second;
+      async_response = std::move(sess.async_insert_pin.response);
+      sess.async_insert_pin.response = std::decay_t<decltype(async_response.left())>();
+
+      success = getservercert(sess, tree, pin);
+      if (success && !name.empty()) {
+        sess.client.name = name;
+      }
     }
 
     // response to the request for pin
@@ -1010,6 +1027,7 @@ namespace nvhttp {
   }
 
   nlohmann::json get_all_clients() {
+    std::lock_guard lg {client_mutex};
     nlohmann::json named_cert_nodes = nlohmann::json::array();
     client_t &client = client_root;
     std::list<std::string> connected_uuids = rtsp_stream::get_all_session_uuids();
@@ -1684,7 +1702,11 @@ namespace nvhttp {
 
       });
 
-      auto err_str = cert_chain.verify(x509.get(), named_cert_p);
+      const char *err_str = nullptr;
+      {
+        std::lock_guard lg {client_mutex};
+        err_str = cert_chain.verify(x509.get(), named_cert_p);
+      }
       if (err_str) {
         BOOST_LOG(warning) << "SSL Verification error :: "sv << err_str;
         return verified;
@@ -1758,13 +1780,16 @@ namespace nvhttp {
     // Wait for any event
     shutdown_event->view();
 
-    map_id_sess.clear();
-
     https_server.stop();
     http_server.stop();
 
     ssl.join();
     tcp.join();
+
+    {
+      std::lock_guard lg {pair_mutex};
+      map_id_sess.clear();
+    }
   }
 
   std::string request_otp(const std::string& passphrase, const std::string& deviceName) {
@@ -1772,6 +1797,7 @@ namespace nvhttp {
       return "";
     }
 
+    std::lock_guard lg {pair_mutex};
     one_time_pin = crypto::rand_alphabet(4, "0123456789"sv);
     otp_passphrase = passphrase;
     otp_device_name = deviceName;
@@ -1782,6 +1808,7 @@ namespace nvhttp {
 
   void
   erase_all_clients() {
+    std::lock_guard lg {client_mutex};
     client_t client;
     client_root = client;
     cert_chain.clear();
@@ -1832,6 +1859,7 @@ namespace nvhttp {
   ) {
     find_and_udpate_session_info(uuid, name, newPerm);
 
+    std::lock_guard lg {client_mutex};
     client_t &client = client_root;
     auto it = client.named_devices.begin();
     for (; it != client.named_devices.end(); ++it) {
@@ -1855,18 +1883,23 @@ namespace nvhttp {
 
   bool unpair_client(const std::string_view uuid) {
     bool removed = false;
-    client_t &client = client_root;
-    for (auto it = client.named_devices.begin(); it != client.named_devices.end();) {
-      if ((*it)->uuid == uuid) {
-        it = client.named_devices.erase(it);
-        removed = true;
-      } else {
-        ++it;
+    bool no_clients_left = false;
+    {
+      std::lock_guard lg {client_mutex};
+      client_t &client = client_root;
+      for (auto it = client.named_devices.begin(); it != client.named_devices.end();) {
+        if ((*it)->uuid == uuid) {
+          it = client.named_devices.erase(it);
+          removed = true;
+        } else {
+          ++it;
+        }
       }
-    }
 
-    save_state();
-    load_state();
+      save_state();
+      load_state();
+      no_clients_left = client.named_devices.empty();
+    }
 
     if (removed) {
       auto session = rtsp_stream::find_session(uuid);
@@ -1874,7 +1907,7 @@ namespace nvhttp {
         stop_session(*session, true);
       }
 
-      if (client.named_devices.empty()) {
+      if (no_clients_left) {
         proc::proc.terminate();
       }
     }
