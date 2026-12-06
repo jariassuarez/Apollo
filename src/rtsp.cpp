@@ -435,6 +435,13 @@ namespace rtsp_stream {
     }
 
     void handle_msg(tcp::socket &sock, launch_session_t &session, msg_t &&req) {
+      if (req->type != TYPE_REQUEST || !req->message.request.command) {
+        BOOST_LOG(warning) << "RTSP: Received non-request message"sv;
+        boost::system::error_code ec;
+        sock.shutdown(boost::asio::socket_base::shutdown_type::shutdown_both, ec);
+        return;
+      }
+
       auto func = _map_cmd_cb.find(req->message.request.command);
       if (func != std::end(_map_cmd_cb)) {
         func->second(this, sock, session, std::move(req));
@@ -500,14 +507,16 @@ namespace rtsp_stream {
       launch_event.raise(std::move(launch_session));
 
       // Arm the timer to expire this launch session if the client times out
-      raised_timer.expires_after(config::stream.ping_timeout);
-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
-        if (!ec) {
-          auto discarded = launch_event.pop(0s);
-          if (discarded) {
-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
+      asio::post(io_context, [this]() {
+        raised_timer.expires_after(config::stream.ping_timeout);
+        raised_timer.async_wait([this](const boost::system::error_code &ec) {
+          if (!ec) {
+            auto discarded = launch_event.pop(0s);
+            if (discarded) {
+              BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
+            }
           }
-        }
+        });
       });
     }
 
@@ -523,7 +532,9 @@ namespace rtsp_stream {
         if (launch_session->id != launch_session_id) {
           BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
         } else {
-          raised_timer.cancel();
+          asio::post(io_context, [this]() {
+            raised_timer.cancel();
+          });
           launch_event.pop();
         }
       }
@@ -796,7 +807,13 @@ namespace rtsp_stream {
     uint32_t encryption_flags_requested = SS_ENC_CONTROL_V2;
 
     // Determine the encryption desired for this remote endpoint
-    auto encryption_mode = net::encryption_mode_for_address(sock.remote_endpoint().address());
+    boost::system::error_code ec;
+    auto remote_ep = sock.remote_endpoint(ec);
+    if (ec) {
+      BOOST_LOG(warning) << "RTSP DESCRIBE: Couldn't get remote endpoint: "sv << ec.message();
+      return;
+    }
+    auto encryption_mode = net::encryption_mode_for_address(remote_ep.address());
     if (encryption_mode != config::ENCRYPTION_MODE_NEVER) {
       // Advertise support for video encryption if it's not disabled
       encryption_flags_supported |= SS_ENC_VIDEO;
@@ -1171,7 +1188,13 @@ namespace rtsp_stream {
     }
 
     // Check that any required encryption is enabled
-    auto encryption_mode = net::encryption_mode_for_address(sock.remote_endpoint().address());
+    boost::system::error_code ec;
+    auto remote_ep = sock.remote_endpoint(ec);
+    if (ec) {
+      BOOST_LOG(warning) << "RTSP ANNOUNCE: Couldn't get remote endpoint: "sv << ec.message();
+      return;
+    }
+    auto encryption_mode = net::encryption_mode_for_address(remote_ep.address());
     if (encryption_mode == config::ENCRYPTION_MODE_MANDATORY &&
         (config.encryptionFlagsEnabled & (SS_ENC_VIDEO | SS_ENC_AUDIO)) != (SS_ENC_VIDEO | SS_ENC_AUDIO)) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
@@ -1183,7 +1206,7 @@ namespace rtsp_stream {
     auto stream_session = stream::session::alloc(config, session);
     server->insert(stream_session);
 
-    if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {
+    if (stream::session::start(*stream_session, remote_ep.address().to_string())) {
       BOOST_LOG(error) << "Failed to start a streaming session"sv;
 
       server->remove(stream_session);
