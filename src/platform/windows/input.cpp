@@ -1726,7 +1726,7 @@ namespace platf {
   }
 
   std::vector<supported_gamepad_t> &supported_gamepads(input_t *input) {
-    if (!input) {
+    if (!input || !input->get()) {
       static std::vector gps {
         supported_gamepad_t {"auto", true, ""},
         supported_gamepad_t {"x360", false, ""},
@@ -1736,7 +1736,7 @@ namespace platf {
       return gps;
     }
 
-    auto vigem = ((input_raw_t *) input)->vigem;
+    auto vigem = ((input_raw_t *) input->get())->vigem;
     auto enabled = vigem != nullptr;
     auto reason = enabled ? "" : "gamepads.vigem-not-available";
 
