@@ -1310,7 +1310,7 @@ namespace stream {
 
     auto &io = ctx.io_context;
 
-    udp::endpoint peer;
+    udp::endpoint peer[2];
 
     std::array<char, 2048> buf[2];
     std::function<void(const boost::system::error_code, size_t)> recv_func[2];
@@ -1342,11 +1342,11 @@ namespace stream {
     auto recv_func_init = [&](udp::socket &sock, int buf_elem, std::map<av_session_id_t, message_queue_t> &peer_to_session) {
       recv_func[buf_elem] = [&, buf_elem](const boost::system::error_code &ec, size_t bytes) {
         auto fg = util::fail_guard([&]() {
-          sock.async_receive_from(asio::buffer(buf[buf_elem]), peer, 0, recv_func[buf_elem]);
+          sock.async_receive_from(asio::buffer(buf[buf_elem]), peer[buf_elem], 0, recv_func[buf_elem]);
         });
 
         auto type_str = buf_elem ? "AUDIO"sv : "VIDEO"sv;
-        BOOST_LOG(verbose) << "Recv: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
+        BOOST_LOG(verbose) << "Recv: "sv << peer[buf_elem].address().to_string() << ':' << peer[buf_elem].port() << " :: " << type_str;
 
         populate_peer_to_session();
 
@@ -1362,10 +1362,10 @@ namespace stream {
 
         if (bytes == 4) {
           // For legacy PING packets, find the matching session by address.
-          auto it = peer_to_session.find(peer.address());
+          auto it = peer_to_session.find(peer[buf_elem].address());
           if (it != std::end(peer_to_session)) {
-            BOOST_LOG(debug) << "RAISE: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
-            it->second->raise(peer, std::string {buf[buf_elem].data(), bytes});
+            BOOST_LOG(debug) << "RAISE: "sv << peer[buf_elem].address().to_string() << ':' << peer[buf_elem].port() << " :: " << type_str;
+            it->second->raise(peer[buf_elem], std::string {buf[buf_elem].data(), bytes});
           }
         } else if (bytes >= sizeof(SS_PING)) {
           auto ping = (PSS_PING) buf[buf_elem].data();
@@ -1373,8 +1373,8 @@ namespace stream {
           // For new PING packets that include a client identifier, search by payload.
           auto it = peer_to_session.find(std::string {ping->payload, sizeof(ping->payload)});
           if (it != std::end(peer_to_session)) {
-            BOOST_LOG(debug) << "RAISE: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
-            it->second->raise(peer, std::string {buf[buf_elem].data(), bytes});
+            BOOST_LOG(debug) << "RAISE: "sv << peer[buf_elem].address().to_string() << ':' << peer[buf_elem].port() << " :: " << type_str;
+            it->second->raise(peer[buf_elem], std::string {buf[buf_elem].data(), bytes});
           }
         }
       };
@@ -1383,8 +1383,8 @@ namespace stream {
     recv_func_init(video_sock, 0, peer_to_video_session);
     recv_func_init(audio_sock, 1, peer_to_audio_session);
 
-    video_sock.async_receive_from(asio::buffer(buf[0]), peer, 0, recv_func[0]);
-    audio_sock.async_receive_from(asio::buffer(buf[1]), peer, 0, recv_func[1]);
+    video_sock.async_receive_from(asio::buffer(buf[0]), peer[0], 0, recv_func[0]);
+    audio_sock.async_receive_from(asio::buffer(buf[1]), peer[1], 0, recv_func[1]);
 
     while (!broadcast_shutdown_event->peek()) {
       io.run();
