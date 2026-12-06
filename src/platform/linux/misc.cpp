@@ -129,7 +129,11 @@ namespace platf {
       // Get the home directory
       if ((homedir = getenv("HOME")) == nullptr || strlen(homedir) == 0) {
         // If HOME is empty or not set, use the current user's home directory
-        homedir = getpwuid(geteuid())->pw_dir;
+        if (auto *pw = getpwuid(geteuid()); pw && pw->pw_dir) {
+          homedir = pw->pw_dir;
+        } else {
+          homedir = "/tmp";
+        }
       }
 
       // May be set if running under a systemd service with the ConfigurationDirectory= option set.
@@ -346,7 +350,8 @@ std::string get_local_ip_for_gateway() {
    */
   void open_url(const std::string &url) {
     // set working dir to user home directory
-    auto working_dir = boost::filesystem::path(std::getenv("HOME"));
+    const char *home = std::getenv("HOME");
+    auto working_dir = (home && home[0] != '\0') ? boost::filesystem::path(home) : boost::filesystem::current_path();
     std::string cmd = R"(xdg-open ")" + url + R"(")";
 
     boost::process::v1::environment _env = boost::this_process::environment();

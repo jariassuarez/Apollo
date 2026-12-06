@@ -387,7 +387,7 @@ namespace platf {
       bool is_cursor(std::uint32_t plane_id) {
         auto props = plane_props(plane_id);
         for (auto &[prop, val] : props) {
-          if (prop->name == "type"sv) {
+          if (prop && prop->name == "type"sv) {
             if (val == DRM_PLANE_TYPE_CURSOR) {
               return true;
             } else {
@@ -401,7 +401,7 @@ namespace platf {
 
       std::optional<std::uint64_t> prop_value_by_name(const std::vector<std::pair<prop_t, std::uint64_t>> &props, std::string_view name) {
         for (auto &[prop, val] : props) {
-          if (prop->name == name) {
+          if (prop && prop->name == name) {
             return val;
           }
         }
@@ -421,6 +421,9 @@ namespace platf {
 
       int get_crtc_index_by_id(std::uint32_t crtc_id) {
         auto resources = res();
+        if (!resources) {
+          return -1;
+        }
         for (int i = 0; i < resources->count_crtcs; i++) {
           if (resources->crtcs[i] == crtc_id) {
             return i;
@@ -443,6 +446,9 @@ namespace platf {
         std::vector<connector_t> monitors;
         std::for_each_n(resources->connectors, resources->count_connectors, [this, &conn_type_count, &monitors](std::uint32_t id) {
           auto conn = connector(id);
+          if (!conn) {
+            return;
+          }
 
           std::uint32_t crtc_id = 0;
 
@@ -488,7 +494,10 @@ namespace platf {
         props.reserve(obj_prop->count_props);
 
         for (auto x = 0; x < obj_prop->count_props; ++x) {
-          props.emplace_back(drmModeGetProperty(fd.el, obj_prop->props[x]), obj_prop->prop_values[x]);
+          auto prop = drmModeGetProperty(fd.el, obj_prop->props[x]);
+          if (prop) {
+            props.emplace_back(prop, obj_prop->prop_values[x]);
+          }
         }
 
         return props;
@@ -570,11 +579,14 @@ namespace platf {
       std::stringstream ss;
 
       ss << "Format ["sv;
-      std::for_each_n(plane->formats, plane->count_formats - 1, [&ss](auto format) {
-        ss << util::view(format) << ", "sv;
-      });
+      if (plane->count_formats > 0) {
+        std::for_each_n(plane->formats, plane->count_formats - 1, [&ss](auto format) {
+          ss << util::view(format) << ", "sv;
+        });
 
-      ss << util::view(plane->formats[plane->count_formats - 1]) << ']';
+        ss << util::view(plane->formats[plane->count_formats - 1]);
+      }
+      ss << ']';
 
       BOOST_LOG(debug) << ss.str();
     }
@@ -749,28 +761,30 @@ namespace platf {
 
         // Look for the cursor plane for this CRTC
         cursor_plane_id = -1;
-        auto end = std::end(card);
-        for (auto plane = std::begin(card); plane != end; ++plane) {
-          if (!card.is_cursor(plane->plane_id)) {
-            continue;
+        if (crtc_index >= 0) {
+          auto end = std::end(card);
+          for (auto plane = std::begin(card); plane != end; ++plane) {
+            if (!card.is_cursor(plane->plane_id)) {
+              continue;
+            }
+
+            // NB: We do not skip unused planes here because cursor planes
+            // will look unused if the cursor is currently hidden.
+
+            if (!(plane->possible_crtcs & (1 << crtc_index))) {
+              // Skip cursor planes for other CRTCs
+              continue;
+            } else if (plane->possible_crtcs != (1 << crtc_index)) {
+              // We assume a 1:1 mapping between cursor planes and CRTCs, which seems to
+              // match the behavior of drivers in the real world. If it's violated, we'll
+              // proceed anyway but print a warning in the log.
+              BOOST_LOG(warning) << "Cursor plane spans multiple CRTCs!"sv;
+            }
+
+            BOOST_LOG(info) << "Found cursor plane ["sv << plane->plane_id << ']';
+            cursor_plane_id = plane->plane_id;
+            break;
           }
-
-          // NB: We do not skip unused planes here because cursor planes
-          // will look unused if the cursor is currently hidden.
-
-          if (!(plane->possible_crtcs & (1 << crtc_index))) {
-            // Skip cursor planes for other CRTCs
-            continue;
-          } else if (plane->possible_crtcs != (1 << crtc_index)) {
-            // We assume a 1:1 mapping between cursor planes and CRTCs, which seems to
-            // match the behavior of drivers in the real world. If it's violated, we'll
-            // proceed anyway but print a warning in the log.
-            BOOST_LOG(warning) << "Cursor plane spans multiple CRTCs!"sv;
-          }
-
-          BOOST_LOG(info) << "Found cursor plane ["sv << plane->plane_id << ']';
-          cursor_plane_id = plane->plane_id;
-          break;
         }
 
         if (cursor_plane_id < 0) {
@@ -861,6 +875,9 @@ namespace platf {
         }
 
         plane_t plane = drmModeGetPlane(card.fd.el, cursor_plane_id);
+        if (!plane) {
+          return;
+        }
 
         std::optional<std::int32_t> prop_crtc_x;
         std::optional<std::int32_t> prop_crtc_y;
@@ -1048,6 +1065,10 @@ namespace platf {
 
         plane_t plane = drmModeGetPlane(card.fd.el, plane_id);
         frame_timestamp = std::chrono::steady_clock::now();
+        if (!plane) {
+          BOOST_LOG(warning) << "Couldn't get drm plane ["sv << plane_id << "]: "sv << strerror(errno);
+          return capture_e::timeout;
+        }
 
         auto fb = card.fb(plane.get());
         if (!fb) {

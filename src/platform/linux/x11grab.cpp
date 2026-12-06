@@ -408,6 +408,10 @@ namespace platf {
       if (streamedMonitor != -1) {
         BOOST_LOG(info) << "Configuring selected display ("sv << streamedMonitor << ") to stream"sv;
         screen_res_t screenr {x11::rr::GetScreenResources(xdisplay.get(), xwindow)};
+        if (!screenr) {
+          BOOST_LOG(error) << "Could not get X11 screen resources"sv;
+          return -1;
+        }
         int output = screenr->noutput;
 
         output_info_t result;
@@ -429,13 +433,19 @@ namespace platf {
 
         if (result->crtc) {
           crtc_info_t crt_info {x11::rr::GetCrtcInfo(xdisplay.get(), screenr.get(), result->crtc)};
-          BOOST_LOG(info)
-            << "Streaming display: "sv << result->name << " with res "sv << crt_info->width << 'x' << crt_info->height << " offset by "sv << crt_info->x << 'x' << crt_info->y;
+          if (crt_info) {
+            BOOST_LOG(info)
+              << "Streaming display: "sv << result->name << " with res "sv << crt_info->width << 'x' << crt_info->height << " offset by "sv << crt_info->x << 'x' << crt_info->y;
 
-          width = crt_info->width;
-          height = crt_info->height;
-          offset_x = crt_info->x;
-          offset_y = crt_info->y;
+            width = crt_info->width;
+            height = crt_info->height;
+            offset_x = crt_info->x;
+            offset_y = crt_info->y;
+          } else {
+            BOOST_LOG(warning) << "Couldn't get CRTC info, defaulting to recording entire virtual desktop"sv;
+            width = xattr.width;
+            height = xattr.height;
+          }
         } else {
           BOOST_LOG(warning) << "Couldn't get requested display info, defaulting to recording entire virtual desktop"sv;
           width = xattr.width;
@@ -519,6 +529,10 @@ namespace platf {
       auto img = (x11_img_t *) img_out.get();
 
       XImage *x_img {x11::GetImage(xdisplay.get(), xwindow, offset_x, offset_y, width, height, AllPlanes, ZPixmap)};
+      if (!x_img) {
+        BOOST_LOG(error) << "Could not get X11 image"sv;
+        return capture_e::reinit;
+      }
       img->frame_timestamp = std::chrono::steady_clock::now();
 
       img->width = x_img->width;
@@ -737,6 +751,10 @@ namespace platf {
       }
 
       shm_xdisplay.reset(x11::OpenDisplay(nullptr));
+      if (!shm_xdisplay) {
+        BOOST_LOG(error) << "Could not open X11 display"sv;
+        return -1;
+      }
       xcb.reset(xcb::connect(nullptr, nullptr));
       if (xcb::connection_has_error(xcb.get())) {
         return -1;
@@ -830,6 +848,10 @@ namespace platf {
 
     auto xwindow = DefaultRootWindow(xdisplay.get());
     screen_res_t screenr {x11::rr::GetScreenResources(xdisplay.get(), xwindow)};
+    if (!screenr) {
+      BOOST_LOG(error) << "Could not get X11 screen resources"sv;
+      return {};
+    }
     int output = screenr->noutput;
 
     int monitor = 0;
@@ -884,6 +906,9 @@ namespace platf {
       cursor_t cursor;
 
       cursor.ctx.reset((cursor_ctx_t::pointer) x11::OpenDisplay(nullptr));
+      if (!cursor.ctx) {
+        return std::nullopt;
+      }
 
       return cursor;
     }
@@ -892,6 +917,10 @@ namespace platf {
       auto display = (xdisplay_t::pointer) ctx.get();
 
       xcursor_t xcursor = fix::GetCursorImage(display);
+      if (!xcursor) {
+        BOOST_LOG(error) << "Couldn't get cursor from XFixesGetCursorImage"sv;
+        return;
+      }
 
       if (img.serial != xcursor->cursor_serial) {
         auto buf_size = xcursor->width * xcursor->height * sizeof(int);

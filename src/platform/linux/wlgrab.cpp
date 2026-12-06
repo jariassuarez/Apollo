@@ -50,6 +50,11 @@ namespace wl {
         return -1;
       }
 
+      if (interface.monitors.empty()) {
+        BOOST_LOG(error) << "No Wayland monitors found"sv;
+        return -1;
+      }
+
       auto monitor = interface.monitors[0].get();
 
       if (!display_name.empty()) {
