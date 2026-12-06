@@ -105,7 +105,13 @@ namespace platf::gamepad {
     }
 
     auto gamepad = std::make_shared<joypad_state>(joypad_state {});
-    auto on_rumble_fn = [feedback_queue, idx = id.clientRelativeIndex, gamepad](int low_freq, int high_freq) {
+    std::weak_ptr<joypad_state> weak_gamepad = gamepad;
+    auto on_rumble_fn = [feedback_queue, idx = id.clientRelativeIndex, weak_gamepad](int low_freq, int high_freq) {
+      auto gamepad = weak_gamepad.lock();
+      if (!gamepad) {
+        return;
+      }
+
       // Don't resend duplicate rumble data
       if (gamepad->last_rumble.type == platf::gamepad_feedback_e::rumble && gamepad->last_rumble.data.rumble.lowfreq == low_freq && gamepad->last_rumble.data.rumble.highfreq == high_freq) {
         return;
@@ -148,7 +154,12 @@ namespace platf::gamepad {
           auto ds5 = create_ds5(id.globalIndex);
           if (ds5) {
             (*ds5).set_on_rumble(on_rumble_fn);
-            (*ds5).set_on_led([feedback_queue, idx = id.clientRelativeIndex, gamepad](int r, int g, int b) {
+            (*ds5).set_on_led([feedback_queue, idx = id.clientRelativeIndex, weak_gamepad](int r, int g, int b) {
+              auto gamepad = weak_gamepad.lock();
+              if (!gamepad) {
+                return;
+              }
+
               // Don't resend duplicate LED data
               if (gamepad->last_rgb_led.type == platf::gamepad_feedback_e::set_rgb_led && gamepad->last_rgb_led.data.rgb_led.r == r && gamepad->last_rgb_led.data.rgb_led.g == g && gamepad->last_rgb_led.data.rgb_led.b == b) {
                 return;
@@ -180,6 +191,9 @@ namespace platf::gamepad {
   }
 
   void free(input_raw_t *raw, int nr) {
+    if (nr < 0 || nr >= static_cast<int>(raw->gamepads.size()) || !raw->gamepads[nr]) {
+      return;
+    }
     // This will call the destructor which in turn will stop the background threads for rumble and LED (and ultimately remove the joypad device)
     raw->gamepads[nr]->joypad.reset();
     raw->gamepads[nr].reset();
