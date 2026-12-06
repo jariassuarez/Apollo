@@ -400,8 +400,8 @@
     methods: {
       switchTab(currentTab) {
         location.hash = currentTab;
-        const clients = this.clients;
-        Object.assign(this, data(), { clients });
+        const { clients, platform } = this;
+        Object.assign(this, data(), { clients, platform });
         hostInfoCache = null;
         clearTimeout(resetOTPTimeout);
       },
@@ -491,7 +491,10 @@
 
             if (resetOTPTimeout !== null) clearTimeout(resetOTPTimeout)
             resetOTPTimeout = setTimeout(() => {
+              const { clients, platform } = this;
               Object.assign(this, data(), {
+                clients,
+                platform,
                 otp: this.i18n.t('pin.otp_expired'),
                 otpMessage: this.i18n.t('pin.otp_expired_msg')
               })
