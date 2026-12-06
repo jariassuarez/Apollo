@@ -146,7 +146,10 @@ namespace platf {
 
         if (getifaddrs(&ifap) == 0) {
           for (ifaptr = ifap; ifaptr != nullptr; ifaptr = (ifaptr)->ifa_next) {
-            if (!strcmp((ifaptr)->ifa_name, pos->ifa_name) && (((ifaptr)->ifa_addr)->sa_family == AF_LINK)) {
+            if (!strcmp((ifaptr)->ifa_name, pos->ifa_name) &&
+                ifaptr->ifa_addr != nullptr &&
+                ifaptr->ifa_addr->sa_family == AF_LINK &&
+                ((struct sockaddr_dl *) ifaptr->ifa_addr)->sdl_alen >= 6) {
               ptr = (unsigned char *) LLADDR((struct sockaddr_dl *) (ifaptr)->ifa_addr);
               char buff[100];
 
