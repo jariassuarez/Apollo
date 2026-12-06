@@ -218,13 +218,15 @@ namespace service_ctrl {
       return false;
     }
 
-    SERVICE_STATUS status;
+    SERVICE_STATUS status {};
+    bool queried = false;
     do {
       Sleep(1000);
       std::cout << '.';
-    } while (sc.query_service_status(status) && status.dwCurrentState == SERVICE_START_PENDING);
+      queried = sc.query_service_status(status);
+    } while (queried && status.dwCurrentState == SERVICE_START_PENDING);
 
-    if (status.dwCurrentState != SERVICE_RUNNING) {
+    if (!queried || status.dwCurrentState != SERVICE_RUNNING) {
       BOOST_LOG(error) << SERVICE_NAME " failed to start: "sv << status.dwWin32ExitCode;
       return false;
     }
@@ -252,6 +254,10 @@ namespace service_ctrl {
         if (err == ERROR_INSUFFICIENT_BUFFER) {
           free(tcp_table);
           tcp_table = (PMIB_TCPTABLE) malloc(table_size);
+          if (!tcp_table) {
+            BOOST_LOG(error) << "Failed to allocate memory for TCP table"sv;
+            return false;
+          }
         }
       } while (err == ERROR_INSUFFICIENT_BUFFER);
 
