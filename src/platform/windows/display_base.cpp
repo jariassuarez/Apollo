@@ -701,7 +701,7 @@ namespace platf::dxgi {
     // Try to reduce latency
     {
       dxgi::dxgi1_t dxgi {};
-      status = device->QueryInterface(IID_IDXGIDevice, (void **) &dxgi);
+      status = device->QueryInterface(IID_IDXGIDevice1, (void **) &dxgi);
       if (FAILED(status)) {
         BOOST_LOG(error) << "Failed to query DXGI interface from device [0x"sv << util::hex(status).to_string_view() << ']';
         return -1;
