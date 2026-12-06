@@ -3,7 +3,10 @@
  * @brief Definitions for x11 capture.
  */
 // standard includes
+#include <condition_variable>
 #include <fstream>
+#include <mutex>
+#include <optional>
 #include <thread>
 
 // plaform includes
@@ -577,22 +580,57 @@ namespace platf {
 
     shm_data_t data;
 
-    task_pool_util::TaskPool::task_id_t refresh_task_id;
+    std::mutex refresh_mutex;
+    std::condition_variable refresh_cv;
+    std::optional<task_pool_util::TaskPool::task_id_t> refresh_task_id;
+    bool refresh_stopping {false};
+    bool refresh_finished {false};
 
     void delayed_refresh() {
-      refresh();
+      {
+        std::lock_guard lg {refresh_mutex};
+        if (refresh_stopping) {
+          refresh_finished = true;
+          refresh_cv.notify_all();
+          return;
+        }
+      }
 
-      refresh_task_id = task_pool.pushDelayed(&shm_attr_t::delayed_refresh, 2s, this).task_id;
+      XWindowAttributes attr {};
+      x11::GetWindowAttributes(xdisplay.get(), xwindow, &attr);
+
+      {
+        std::lock_guard lg {refresh_mutex};
+        xattr = attr;
+        if (!refresh_stopping) {
+          refresh_task_id = task_pool.pushDelayed(&shm_attr_t::delayed_refresh, 2s, this).task_id;
+        } else {
+          refresh_finished = true;
+          refresh_cv.notify_all();
+        }
+      }
     }
 
     shm_attr_t(mem_type_e mem_type):
         x11_attr_t(mem_type),
         shm_xdisplay {x11::OpenDisplay(nullptr)} {
-      refresh_task_id = task_pool.pushDelayed(&shm_attr_t::delayed_refresh, 2s, this).task_id;
     }
 
     ~shm_attr_t() override {
-      while (!task_pool.cancel(refresh_task_id));
+      std::optional<task_pool_util::TaskPool::task_id_t> task_id;
+      {
+        std::lock_guard lg {refresh_mutex};
+        refresh_stopping = true;
+        task_id = refresh_task_id;
+        refresh_task_id.reset();
+      }
+
+      if (task_id && !task_pool.cancel(*task_id)) {
+        std::unique_lock ul {refresh_mutex};
+        refresh_cv.wait(ul, [this]() {
+          return refresh_finished;
+        });
+      }
     }
 
     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
@@ -641,8 +679,16 @@ namespace platf {
     }
 
     capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) {
+      int cur_width;
+      int cur_height;
+      {
+        std::lock_guard lg {refresh_mutex};
+        cur_width = xattr.width;
+        cur_height = xattr.height;
+      }
+
       // The whole X server changed, so we must reinit everything
-      if (xattr.width != env_width || xattr.height != env_height) {
+      if (cur_width != env_width || cur_height != env_height) {
         BOOST_LOG(warning) << "X dimensions changed in SHM mode, request reinit"sv;
         return capture_e::reinit;
       } else {
@@ -719,6 +765,11 @@ namespace platf {
         BOOST_LOG(error) << "shmat failed"sv;
 
         return -1;
+      }
+
+      {
+        std::lock_guard lg {refresh_mutex};
+        refresh_task_id = task_pool.pushDelayed(&shm_attr_t::delayed_refresh, 2s, this).task_id;
       }
 
       return 0;
