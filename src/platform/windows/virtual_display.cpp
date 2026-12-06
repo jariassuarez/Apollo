@@ -311,7 +311,7 @@ LONG changeDisplaySettings(const wchar_t* deviceName, int width, int height, int
 
 std::wstring getPrimaryDisplay() {
 	DISPLAY_DEVICEW displayDevice;
-	displayDevice.cb = sizeof(DISPLAY_DEVICE);
+	displayDevice.cb = sizeof(displayDevice);
 
 	std::wstring primaryDeviceName;
 
@@ -339,7 +339,7 @@ bool setPrimaryDisplay(const wchar_t* primaryDeviceName) {
 	LONG result;
 
 	DISPLAY_DEVICEW displayDevice;
-	displayDevice.cb = sizeof(DISPLAY_DEVICEA);
+	displayDevice.cb = sizeof(displayDevice);
 	int device_index = 0;
 
 	while (EnumDisplayDevicesW(NULL, device_index, &displayDevice, 0)) {
@@ -1176,7 +1176,7 @@ std::vector< struct positionwidthheight*>rearrangeVirtualDisplayForLowerRight(st
 
 std::vector <std::wstring> matchDisplay(std::wstring sMatch) {
 	DISPLAY_DEVICEW displayDevice;
-	displayDevice.cb = sizeof(DISPLAY_DEVICE);
+	displayDevice.cb = sizeof(displayDevice);
 
 	std::wstring matchDeviceName;
 
