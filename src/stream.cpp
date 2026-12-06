@@ -1442,6 +1442,12 @@ namespace stream {
         }
       }
 
+      if (session->config.packetsize <= static_cast<int>(sizeof(NV_VIDEO_PACKET)) ||
+          session->config.packetsize + MAX_RTP_HEADER_SIZE <= static_cast<int>(sizeof(video_packet_raw_t))) {
+        BOOST_LOG(error) << "Invalid video packet size: "sv << session->config.packetsize;
+        continue;
+      }
+
       video_short_frame_header_t frame_header = {};
       frame_header.headerType = 0x01;  // Short header type
       frame_header.frameType = packet->is_idr()                     ? 2 :

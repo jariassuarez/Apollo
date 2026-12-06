@@ -1031,6 +1031,15 @@ namespace rtsp_stream {
       config.monitor.chromaSamplingType = util::from_view(args.at("x-ss-video[0].chromaSamplingType"sv));
       config.monitor.enableIntraRefresh = util::from_view(args.at("x-ss-video[0].intraRefresh"sv));
 
+      constexpr int min_packetsize = static_cast<int>(sizeof(RTP_PACKET) + 4 + sizeof(NV_VIDEO_PACKET)) - MAX_RTP_HEADER_SIZE;
+      if (config.packetsize <= min_packetsize || config.packetsize <= static_cast<int>(sizeof(NV_VIDEO_PACKET)) || config.monitor.framerate <= 0 || session.fps <= 0) {
+        BOOST_LOG(warning) << "RTSP ANNOUNCE: Invalid client parameters (packetsize="sv << config.packetsize
+                           << ", framerate="sv << config.monitor.framerate
+                           << ", session.fps="sv << session.fps << ')';
+        respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
+        return;
+      }
+
       if (config::video.limit_framerate) {
         config.monitor.encodingFramerate = session.fps;
       } else {
@@ -1039,6 +1048,12 @@ namespace rtsp_stream {
         } else {
           config.monitor.encodingFramerate = config.monitor.framerate * 1000;
         }
+      }
+
+      if (config.monitor.encodingFramerate <= 0) {
+        BOOST_LOG(warning) << "RTSP ANNOUNCE: Invalid encodingFramerate="sv << config.monitor.encodingFramerate;
+        respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
+        return;
       }
 
       // When fractional refresh rate requested from client side, it should be well above 1000fps
