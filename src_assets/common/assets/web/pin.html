@@ -388,7 +388,7 @@
     data,
     computed: {
       deepLink() {
-        return encodeURI(`art://${this.hostAddr}:${this.hostPort}?pin=${this.otp}&passphrase=${this.passphrase}&name=${this.hostName}`);
+        return `art://${this.hostAddr}:${this.hostPort}?pin=${encodeURIComponent(this.otp)}&passphrase=${encodeURIComponent(this.passphrase)}&name=${encodeURIComponent(this.hostName)}`;
       },
       canSaveHost() {
         return !!(this.hostAddr && this.hostPort);
@@ -477,7 +477,8 @@
             Object.assign(this, hostInfoCache);
           } else {
             this.hostAddr = resp.ip
-            this.hostPort = parseInt(location.port, 10) - 1
+            const webPort = parseInt(location.port, 10);
+            this.hostPort = Number.isNaN(webPort) ? 47989 : webPort - 1;
 
             if (!isLocalHost) {
               this.hostAddr = location.hostname
